@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TiaPerformance;
 
 use Dotenv\Dotenv;
+use Dotenv\Parser\Parser;
 use RuntimeException;
 use Symfony\Component\Finder\Finder;
 use Symfony\Component\Process\Process;
@@ -43,6 +44,43 @@ final readonly class TiaInputs
         } finally {
             flock($lock, LOCK_UN);
             fclose($lock);
+        }
+    }
+
+    /** Reject side-effecting test flags without loading their values into the process. */
+    public function assertReplaySafe(): void
+    {
+        if ($this->settings->fullOnlyEnv === []) {
+            return;
+        }
+        foreach ($this->settings->fullOnlyEnv as $flag) {
+            $value = getenv($flag);
+            if ($value !== false && $value !== '') {
+                throw new RuntimeException('Configured test flag '.$flag.' is set in the process environment. Use full regression; side effects cannot be replayed.');
+            }
+        }
+
+        $flags = array_fill_keys($this->settings->fullOnlyEnv, true);
+        foreach (self::ENV_FILES as $relative) {
+            $path = $this->root.'/'.$relative;
+            if (! is_file($path)) {
+                continue;
+            }
+            $contents = @file_get_contents($path);
+            if ($contents === false) {
+                throw new RuntimeException('Cannot read '.$relative.' to check full_only_env flags. Use full regression.');
+            }
+            try {
+                $entries = (new Parser)->parse($contents);
+            } catch (\Throwable) {
+                throw new RuntimeException('Cannot parse '.$relative.' to check full_only_env flags. Use full regression.');
+            }
+            foreach ($entries as $entry) {
+                $value = $entry->getValue();
+                if (isset($flags[$entry->getName()]) && $value->isDefined() && $value->get()->getChars() !== '') {
+                    throw new RuntimeException('Configured test flag '.$entry->getName().' is set in '.$relative.'. Use full regression; side effects cannot be replayed.');
+                }
+            }
         }
     }
 

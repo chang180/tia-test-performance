@@ -65,21 +65,9 @@ if ($mode === 'full') {
     exit(2);
 }
 
-foreach ($settings->fullOnlyEnv as $flag) {
-    if (getenv($flag) !== false && getenv($flag) !== '' && $mode !== 'full') {
-        fwrite(STDERR, "A configured side-effecting test flag is set. Use full regression; side effects cannot be replayed.\n");
-        exit(2);
-    }
-}
-
 if ($driver === 'none' && $mode === 'baseline') {
     fwrite(STDERR, "Install PCOV before building a local TIA baseline.\n");
     exit(2);
-}
-
-if ($driver === 'none' && $mode === 'fast') {
-    fwrite(STDOUT, "PCOV is not installed; running a real full regression. No TIA baseline can be built or reused.\n");
-    $mode = 'full';
 }
 
 /**
@@ -123,6 +111,15 @@ try {
         if ($copied !== []) {
             fwrite(STDOUT, 'Prepared missing worktree inputs: '.implode(', ', $copied).".\n");
         }
+        $local->assertReplaySafe();
+    }
+
+    if ($driver === 'none' && $mode === 'fast') {
+        fwrite(STDOUT, "PCOV is not installed; running a real full regression. No TIA baseline can be built or reused.\n");
+        $mode = 'full';
+    }
+
+    if ($mode !== 'full') {
         $inputs = $local->fingerprint();
         $before = TiaInputs::digest($inputs);
         $tiaRoot = $local->commonDirectory().'/tia-performance/v1/'.$driver;

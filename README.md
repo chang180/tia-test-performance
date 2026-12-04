@@ -68,8 +68,10 @@ Copy `examples/tia-performance.json` to the consumer root as `tia-performance.js
 | processes | 6 | Fixed generic PHP worker count; an AI agent may measure and choose a local --processes=N override |
 | default_branch | main | Pest fallback branch; use develop where appropriate |
 | extra_inputs | [] | Explicit project-relative local files whose hashes affect cache compatibility; missing files fail clearly |
-| full_only_env | [] | Environment flags requiring real full tests, e.g. tests that create artifacts or use external services |
+| full_only_env | [] | Flags requiring explicit full mode; checked in the process environment and standard local env files |
 | watch | {} | Additional conservative glob-to-test-directory mappings, e.g. src/**/*.php to tests |
+
+For `full_only_env`, fast and baseline reject any configured flag that is nonempty in the process environment or any of `.env`, `.env.testing`, `.env.local` and `.env.testing.local`. Checks run after opted-in worktree inheritance and before fingerprints, caches or child tests, including `--explain` and fast without PCOV. Only explicit full mode bypasses this guard. Values such as `0`, `false` and interpolation expressions are conservatively nonempty; a later blank assignment does not override an earlier nonempty one for this check. The guard parses assignments without expanding or exporting their values or bootstrapping Laravel. Empty flag lists add no environment-file reads. Flags supplied through other sources, such as custom dotenv paths, PHPUnit configuration or test bootstrap code, require explicit full mode; the guard does not inspect those sources.
 
 The default watch list covers Laravel routes, config, bootstrap, migrations, seeders, factories and test infrastructure. Add project-specific shared code and unusual inputs. Do not rely on replay for mutable external services.
 
