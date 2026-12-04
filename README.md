@@ -14,7 +14,7 @@ Reusable, opt-in Pest 5 test impact analysis for Laravel and other PHP projects.
 This private repository is not published to Packagist. With GitHub access:
 ```sh
 composer config repositories.tia-test-performance vcs https://github.com/chang180/tia-test-performance.git
-composer require --dev chang180/tia-test-performance:dev-main
+composer require --dev chang180/tia-test-performance:^0.1
 ```
 
 For local development use a Composer path repository. Add the following once to the existing `tests/Pest.php`, preserving all existing test setup:
@@ -27,15 +27,15 @@ Add `/.pest/` to `.gitignore`. Merge these scripts into the existing composer.js
   "scripts": {
     "test:fast": [
       "Composer\\Config::disableProcessTimeout",
-      "tia-performance fast"
+      "@php vendor/bin/tia-performance fast"
     ],
     "test:full": [
       "Composer\\Config::disableProcessTimeout",
-      "tia-performance full"
+      "@php vendor/bin/tia-performance full"
     ],
     "test:baseline": [
       "Composer\\Config::disableProcessTimeout",
-      "tia-performance baseline"
+      "@php vendor/bin/tia-performance baseline"
     ]
   }
 }
@@ -101,3 +101,5 @@ Test the CLI using `composer test:full`, `composer test:fast`, and `composer tes
 ## 繁體中文摘要
 
 本專案將 TIA 測試執行器、跨 worktree 快取與 Vue/Vite 依賴解析抽成可重用 Composer 套件。日常使用 test:fast，重大變更、外部服務與 release 使用真全測。首次建圖後可重用快取，前端測試仍需獨立執行。請先讀取範例設定，再依專案調整測試資料庫及 Vite graph mode。
+
+See [initial validation](docs/validation.md) for measured results and limitations.
