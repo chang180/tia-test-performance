@@ -1,0 +1,103 @@
+# TIA Test Performance
+
+Reusable, opt-in Pest 5 test impact analysis for Laravel and other PHP projects. Isolated dependency graph snapshots are shared across Git worktrees; an optional Vite/Vue resolver handles Inertia pages. This is a Composer development dependency, not a web service.
+
+## Requirements
+
+- PHP 8.4+, SimpleXML, Git, Composer and Pest 5.3.7 (verified experimental cache contract).
+- PCOV preferred; Xdebug supported. Without either coverage driver, fast mode runs the full suite.
+- Vue adapter: Node 22.18+ / 24.11+ / 26+, Vite+ 1.9.0 (core 8.4.0), Vue 3.5, Vue plugin 6, TypeScript 6.0.3. Install these in the consumer project. TypeScript 7 changes the AST API and is not supported yet.
+- A committed Git HEAD. Worktrees in one clone share the Git common directory.
+
+## Install in another project
+
+This private repository is not published to Packagist. With GitHub access:
+```sh
+composer config repositories.tia-test-performance vcs https://github.com/chang180/tia-test-performance.git
+composer require --dev chang180/tia-test-performance:dev-main
+```
+
+For local development use a Composer path repository. Add the following once to the existing `tests/Pest.php`, preserving all existing test setup:
+```php
+\TiaPerformance\PestIntegration::configure();
+```
+Add `/.pest/` to `.gitignore`. Merge these scripts into the existing composer.json (preserve your lint, static analysis, and CI scripts):
+```json
+{
+  "scripts": {
+    "test:fast": [
+      "Composer\\Config::disableProcessTimeout",
+      "tia-performance fast"
+    ],
+    "test:full": [
+      "Composer\\Config::disableProcessTimeout",
+      "tia-performance full"
+    ],
+    "test:baseline": [
+      "Composer\\Config::disableProcessTimeout",
+      "tia-performance baseline"
+    ]
+  }
+}
+```
+```sh
+composer test:full
+composer test:fast
+composer test:fast -- --explain
+composer test:fast -- --processes=4
+```
+Fast builds an initial baseline when needed, then replays unaffected results. Baseline forces a rebuild; full disables TIA and coverage. Explain does not execute tests or Vite (it may prepare opted-in worktree inputs).
+
+## Configuration
+
+Copy `examples/tia-performance.json` to the consumer root as `tia-performance.json`. All keys are optional:
+
+| Key | Default | Purpose |
+| --- | --- | --- |
+| frontend | auto | Detect Inertia Vue pages under resources/js/pages or Pages; vite-vue explicitly enables; none is for PHP-only projects |
+| wayfinder | null | Auto-detect installed Laravel Wayfinder; override true/false if needed |
+| inherit_env | false | Opt in to copying missing .env, .env.testing, .env.local and .env.testing.local from the main checkout; never overwrite |
+| serialize_runs | true | Serialize cooperating runners in one clone to protect shared test databases |
+| processes | 6 | Parallel workers |
+| default_branch | main | Pest fallback branch; use develop where appropriate |
+| extra_inputs | [] | Explicit project-relative local files whose hashes affect cache compatibility; missing files fail clearly |
+| full_only_env | [] | Environment flags requiring real full tests, e.g. tests that create artifacts or use external services |
+| watch | {} | Additional conservative glob-to-test-directory mappings, e.g. src/**/*.php to tests |
+
+The default watch list covers Laravel routes, config, bootstrap, migrations, seeders, factories and test infrastructure. Add project-specific shared code and unusual inputs. Do not rely on replay for mutable external services.
+
+## Vue / Vite+
+
+The adapter uses the consumer's real Vite plugins and Vue transforms. It follows aliases, dynamic/glob imports, virtual modules, SFCs, types and assets; combines previous and current edges for selection; and associates resolvable JS tests. PHP TIA does not execute JS tests.
+
+Use the graph-mode flag to disable side-effecting plugins (font downloads, TLS setup, route generation) while preserving Vue/Inertia transforms:
+```ts
+const buildingTiaGraph = process.env.TIA_PERFORMANCE_GRAPH === '1';
+// Example: !buildingTiaGraph && wayfinder({ formVariants: true })
+```
+See `examples/vite.config.ts` for an illustrative config. The adapter disables asset writes, manifests and dev server startup; third-party plugin side effects require explicit guards. Wayfinder only generates when all its generated directories are absent. Partial inputs or untrustworthy frontend graphs cause real full regression instead of publishing a TIA snapshot.
+
+## Laravel test performance
+
+Use explicit, dedicated test database credentials in phpunit.xml and Laravel parallel worker databases. Never use production or development data. The repository-wide lock covers cooperating runners in one clone, not direct Pest invocations or separate clones. For feature tests not asserting asset delivery, use `$this->withoutVite()` and disable SSR through test-specific Inertia config. Retain frontend checks, types, builds and browser tests.
+
+## Reliability and limits
+
+- Snapshots live under the Git common directory, separate by coverage driver and hashed local inputs. Reuse only reachable, structurally compatible completed graphs. Failed tests remain eligible for rerun; interrupted runs do not publish.
+- Full regression remains required for releases, shared infrastructure, security and other high-risk changes. Report affected and replayed separately. TIA is not guaranteed to be faster for every change.
+- Pest internal APIs are deliberately pinned; upgrades require regression tests. Other frontend frameworks, untested platform versions, custom loaders and unusual dynamic inputs are not guaranteed. Use explicit watch/input settings or full mode.
+- No application credentials, database files, dependency graphs or private environment files belong in Git.
+
+## Develop this package
+```sh
+composer install
+npm ci
+composer test
+composer lint
+npm test
+```
+Test the CLI using `composer test:full`, `composer test:fast`, and `composer test:fast -- --explain`. Unit tests create synthetic Git repositories and Vue fixtures.
+
+## 繁體中文摘要
+
+本專案將 TIA 測試執行器、跨 worktree 快取與 Vue/Vite 依賴解析抽成可重用 Composer 套件。日常使用 test:fast，重大變更、外部服務與 release 使用真全測。首次建圖後可重用快取，前端測試仍需獨立執行。請先讀取範例設定，再依專案調整測試資料庫及 Vite graph mode。

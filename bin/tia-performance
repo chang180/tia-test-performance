@@ -1,0 +1,240 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Pest\Plugins\Tia\Fingerprint;
+use TiaPerformance\TiaCache;
+use TiaPerformance\TiaFrontend;
+use TiaPerformance\TiaInputs;
+use TiaPerformance\Settings;
+
+$root = getcwd();
+if ($root === false || ! is_file($root.'/vendor/autoload.php') || ! is_file($root.'/vendor/bin/pest')) {
+    fwrite(STDERR, "Run this command from the consumer project root after composer install.\n");
+    exit(2);
+}
+require $root.'/vendor/autoload.php';
+try {
+    $settings = Settings::load($root);
+} catch (Throwable $exception) {
+    fwrite(STDERR, 'Invalid configuration: '.$exception->getMessage().PHP_EOL);
+    exit(2);
+}
+
+$mode = $argv[1] ?? 'full';
+$driver = 'auto';
+$processes = $settings->processes;
+$explain = false;
+
+if (in_array($mode, ['--help', '-h', 'help'], true)) {
+    fwrite(STDOUT, "Usage: tia-performance full|fast|baseline [--driver=auto|pcov|xdebug] [--processes=N] [--explain]\n");
+    exit(0);
+}
+
+if (! in_array($mode, ['full', 'fast', 'baseline'], true)) {
+    fwrite(STDERR, "Usage: tia-performance full|fast|baseline [--driver=auto|pcov|xdebug] [--processes=N] [--explain]\n");
+    exit(2);
+}
+
+foreach (array_slice($argv, 2) as $argument) {
+    if (preg_match('/^--driver=(auto|pcov|xdebug)$/', $argument, $matches)) {
+        $driver = $matches[1];
+    } elseif (preg_match('/^--processes=([1-9][0-9]*)$/', $argument, $matches)) {
+        $processes = (int) $matches[1];
+    } elseif ($argument === '--explain') {
+        $explain = true;
+    } else {
+        fwrite(STDERR, "Unsupported test runner argument: {$argument}\n");
+        exit(2);
+    }
+}
+
+if (is_file(getenv('APP_CONFIG_CACHE') ?: $root.'/bootstrap/cache/config.php')) {
+    fwrite(STDERR, "Clear the Laravel configuration cache before testing: php artisan config:clear\n");
+    exit(2);
+}
+
+if ($mode === 'full') {
+    $driver = 'none';
+} elseif ($driver === 'auto') {
+    $driver = extension_loaded('pcov') ? 'pcov' : (extension_loaded('xdebug') ? 'xdebug' : 'none');
+} elseif (! extension_loaded($driver)) {
+    fwrite(STDERR, "Requested coverage driver is not installed: {$driver}\n");
+    exit(2);
+}
+
+foreach ($settings->fullOnlyEnv as $flag) {
+    if (getenv($flag) !== false && getenv($flag) !== '' && $mode !== 'full') {
+        fwrite(STDERR, "A configured side-effecting test flag is set. Use full regression; side effects cannot be replayed.\n");
+        exit(2);
+    }
+}
+
+if ($driver === 'none' && $mode === 'baseline') {
+    fwrite(STDERR, "Install PCOV or Xdebug before building a TIA baseline.\n");
+    exit(2);
+}
+
+if ($driver === 'none' && $mode === 'fast') {
+    fwrite(STDOUT, "No coverage driver; falling back to a real full regression.\n");
+    $mode = 'full';
+}
+
+/**
+ * @param  array<string, string>  $inputs
+ * @return list<string>
+ */
+function inputsChangedSinceLatestGraph(string $tiaRoot, array $inputs): array
+{
+    $stamps = glob($tiaRoot.'/*/local-inputs.json') ?: [];
+    usort($stamps, fn (string $a, string $b): int => filemtime($b) <=> filemtime($a));
+    $latest = $stamps === [] ? null : json_decode((string) file_get_contents($stamps[0]), true);
+    if (! is_array($latest) || ! is_array($latest['inputs'] ?? null)) {
+        return [];
+    }
+    $names = array_unique([...array_keys($inputs), ...array_keys($latest['inputs'])]);
+
+    return array_values(array_filter($names, fn (string $name): bool => ($inputs[$name] ?? null) !== ($latest['inputs'][$name] ?? null)));
+}
+
+$cache = null;
+$databaseLock = null;
+$frontend = null;
+$runStarted = microtime(true);
+$exit = 2;
+try {
+    // Serialize runners sharing a clone by default: databases or other fixtures may be shared.
+    if ($settings->serializeRuns && ! $explain && file_exists($root.'/.git')) {
+        $lockDirectory = (new TiaInputs($root, $driver, $settings))->commonDirectory().'/pest-tia';
+        if (! is_dir($lockDirectory) && ! mkdir($lockDirectory, 0700, true) && ! is_dir($lockDirectory)) {
+            throw new RuntimeException('Cannot create the shared test lock directory.');
+        }
+        $databaseLock = fopen($lockDirectory.'/tia-performance-test.lock', 'c');
+        if ($databaseLock === false || ! flock($databaseLock, LOCK_EX)) {
+            throw new RuntimeException('Cannot acquire the shared test lock.');
+        }
+    }
+
+    if ($mode !== 'full') {
+        $local = new TiaInputs($root, $driver, $settings);
+        $copied = $local->prepareWorktree();
+        if ($copied !== []) {
+            fwrite(STDOUT, 'Prepared missing worktree inputs: '.implode(', ', $copied).".\n");
+        }
+        $inputs = $local->fingerprint();
+        $before = TiaInputs::digest($inputs);
+        $tiaRoot = $local->commonDirectory().'/tia-performance/v1/'.$driver;
+        $storage = $tiaRoot.'/'.substr($before, 0, 16);
+
+        if ($explain) {
+            $cache = new TiaCache($root, $storage, Fingerprint::compute($root));
+            $plan = $cache->explain($mode === 'baseline');
+            fwrite(STDOUT, 'TIA: '.$plan['reason']."\n");
+            if ($plan['baseline'] !== null) {
+                fwrite(STDOUT, 'TIA baseline: '.$plan['baseline'].' @ '.substr($plan['sha'] ?? '', 0, 12)."; explain only.\n");
+            } else {
+                $changedInputs = inputsChangedSinceLatestGraph($tiaRoot, $inputs);
+                if ($changedInputs !== []) {
+                    fwrite(STDOUT, 'Local inputs differ from the last baseline: '.implode(', ', $changedInputs).".\n");
+                }
+            }
+            fwrite(STDOUT, 'TIA snapshot pool: '.$storage."\n");
+            $explainedMode = $plan['baseline'] === null ? 'baseline' : 'fast';
+            fwrite(STDOUT, "Test mode: {$explainedMode}; coverage: {$driver}; workers: {$processes}\n");
+            fwrite(STDOUT, "Explanation only; no tests were executed.\n");
+            $exit = 0;
+        } else {
+            $cache = new TiaCache($root, $storage, Fingerprint::compute($root));
+            $plan = $cache->prepare($mode === 'baseline');
+            $mode = $plan['baseline'] === null ? 'baseline' : 'fast';
+            putenv('PEST_TIA_DIRECTORY='.$plan['directory']);
+            putenv('PEST_TIA_FALLBACK_BRANCH='.($plan['fallback'] ?? '__tia_performance_empty_baseline__'));
+            fwrite(STDOUT, 'TIA: '.$plan['reason']."\n");
+            if ($plan['baseline'] !== null) {
+                fwrite(STDOUT, 'TIA baseline: '.$plan['baseline'].' @ '.substr($plan['sha'] ?? '', 0, 12)."; private run graph.\n");
+            } else {
+                $changedInputs = inputsChangedSinceLatestGraph($tiaRoot, $inputs);
+                if ($changedInputs !== []) {
+                    fwrite(STDOUT, 'Local inputs differ from the last baseline: '.implode(', ', $changedInputs).".\n");
+                }
+            }
+
+            try {
+                if ($settings->usesVue($root)) {
+                    $frontendStarted = microtime(true);
+                    $frontend = new TiaFrontend($root, $plan['directory']);
+                    $frontendMap = TiaFrontend::resolve($root, $settings->usesWayfinder($root));
+                    $frontend->prepare($frontendMap);
+                    printf("TIA frontend: %d dependency files resolved with Vite/Vue in %.2f seconds.\n", count($frontendMap), microtime(true) - $frontendStarted);
+                }
+            } catch (Throwable $exception) {
+                fwrite(STDERR, 'TIA frontend: '.$exception->getMessage()."\n");
+                fwrite(STDERR, "Frontend dependencies are not trustworthy; running a real full regression without publishing a TIA baseline.\n");
+                $cache->close();
+                $cache = null;
+                $frontend = null;
+                putenv('PEST_TIA_DIRECTORY');
+                putenv('PEST_TIA_FALLBACK_BRANCH');
+                $mode = 'full';
+                $driver = 'none';
+            }
+        }
+    }
+
+    if ($explain && $mode === 'full') {
+        fwrite(STDOUT, "Test mode: {$mode}; coverage: {$driver}; workers: {$processes}\n");
+        fwrite(STDOUT, "Explanation only; no tests were executed.\n");
+        $exit = 0;
+    } elseif (! $explain) {
+        fwrite(STDOUT, "Test mode: {$mode}; coverage: {$driver}; workers: {$processes}\n");
+        putenv('XDEBUG_MODE='.($driver === 'xdebug' ? 'coverage' : 'off'));
+        $pcov = $driver === 'pcov' ? '1' : '0';
+        $passthru = '-d pcov.enabled='.$pcov;
+        if ($driver === 'pcov') {
+            $passthru .= ' -d '.escapeshellarg('pcov.directory='.$root);
+        }
+        $arguments = [
+            PHP_BINARY, '-d', 'pcov.enabled='.$pcov,
+            'vendor/bin/pest', '--parallel', '--compact', '--processes='.$processes,
+            '--passthru-php='.$passthru,
+            $mode === 'full' ? '--no-tia' : '--tia',
+        ];
+        if ($driver === 'pcov') {
+            array_splice($arguments, 3, 0, ['-d', 'pcov.directory='.$root]);
+        }
+        if ($mode === 'baseline') {
+            $arguments[] = '--fresh';
+        }
+
+        $process = proc_open($arguments, [STDIN, STDOUT, STDERR], $pipes, $root);
+        $exit = is_resource($process) ? proc_close($process) : 1;
+        printf("Wall time: %.2f seconds (including TIA preparation)\n", microtime(true) - $runStarted);
+
+        if ($cache !== null) {
+            if ($before !== TiaInputs::digest($local->fingerprint()) || ($frontend !== null && ! $frontend->finalize()) || ! $cache->publish()) {
+                fwrite(STDERR, "TIA run was incomplete or its inputs changed; no baseline was published. Previous baselines remain available.\n");
+                if ($exit === 0) {
+                    $exit = 2;
+                }
+            } else {
+                $stamp = json_encode(['digest' => $before, 'inputs' => $inputs], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR).PHP_EOL;
+                if (file_put_contents($storage.'/local-inputs.json', $stamp, LOCK_EX) === false) {
+                    throw new RuntimeException('Cannot save TIA local-input diagnostics.');
+                }
+                fwrite(STDOUT, "TIA baseline published; failed or unknown results will be retried on the next run.\n");
+            }
+        }
+    }
+} catch (Throwable $exception) {
+    fwrite(STDERR, 'Test runner: '.$exception->getMessage()."\n");
+    $exit = 2;
+} finally {
+    $cache?->close();
+    if (is_resource($databaseLock)) {
+        flock($databaseLock, LOCK_UN);
+        fclose($databaseLock);
+    }
+}
+
+exit($exit);

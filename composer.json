@@ -1,0 +1,53 @@
+{
+    "name": "chang180/tia-test-performance",
+    "description": "Worktree-aware Pest TIA runner with Vite/Vue dependency analysis",
+    "type": "library",
+    "license": "proprietary",
+    "require": {
+        "php": "^8.4",
+        "ext-simplexml": "*",
+        "pestphp/pest": "5.3.7",
+        "symfony/finder": "^8.1",
+        "symfony/process": "^8.1",
+        "vlucas/phpdotenv": "^5.6"
+    },
+    "require-dev": {
+        "illuminate/filesystem": "^13.0",
+        "laravel/pint": "^1.32"
+    },
+    "autoload": {
+        "psr-4": {
+            "TiaPerformance\\": "src/"
+        }
+    },
+    "bin": [
+        "bin/tia-performance"
+    ],
+    "scripts": {
+        "test": [
+            "Composer\\Config::disableProcessTimeout",
+            "@php vendor/bin/pest --no-tia"
+        ],
+        "test:fast": [
+            "Composer\\Config::disableProcessTimeout",
+            "@php bin/tia-performance fast"
+        ],
+        "test:full": [
+            "Composer\\Config::disableProcessTimeout",
+            "@php bin/tia-performance full"
+        ],
+        "test:baseline": [
+            "Composer\\Config::disableProcessTimeout",
+            "@php bin/tia-performance baseline"
+        ],
+        "lint": [
+            "@php vendor/bin/pint --test"
+        ]
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
+    }
+}

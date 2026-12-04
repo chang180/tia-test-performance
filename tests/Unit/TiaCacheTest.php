@@ -1,0 +1,368 @@
+<?php
+
+use Illuminate\Filesystem\Filesystem;
+use Pest\Plugins\Tia\Fingerprint;
+use Symfony\Component\Process\Process;
+use TiaPerformance\TiaCache;
+
+test('new branches reuse an ancestor instead of a closer unmerged sibling', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $ancestor = $repository->git('rev-parse', 'HEAD');
+        $repository->publish();
+        $repository->git('checkout', '-qb', 'sibling');
+        $repository->write('app/Example.php', '<?php return 2;');
+        $repository->commit('Sibling change');
+        $repository->publish();
+        $repository->git('checkout', '-qb', 'target', $ancestor);
+        $repository->write('app/Example.php', '<?php return 2;');
+        $repository->commit('Independent target change');
+
+        $plan = $repository->cache()->prepare();
+
+        expect($plan['baseline'])->toBe('develop');
+        expect($plan['sha'])->toBe($ancestor);
+        expect(array_keys($repository->readGraph($plan)['baselines']))->toBe([$plan['fallback']]);
+    });
+});
+
+test('rewritten branches can fall back without retaining their unreachable own baseline', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $ancestor = $repository->git('rev-parse', 'HEAD');
+        $repository->publish();
+        $repository->git('checkout', '-qb', 'feature');
+        $repository->write('app/Example.php', '<?php return 2;');
+        $repository->commit('Previous feature history');
+        $repository->publish();
+        $repository->git('reset', '--hard', $ancestor);
+        $repository->write('app/Example.php', '<?php return 3;');
+        $repository->commit('Rewritten feature history');
+
+        $plan = $repository->cache()->prepare();
+
+        expect($plan['baseline'])->toBe('develop');
+        expect(array_keys($repository->readGraph($plan)['baselines']))->toBe([$plan['fallback']]);
+    });
+});
+
+test('a clean own baseline never borrows another branch dirty snapshot or results', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $graph = $repository->graph();
+        $graph['files'] = ['app/Other.php'];
+        $graph['baselines']['develop']['tree'] = ['config/shared.php' => 'different-content'];
+        $graph['baselines']['develop']['results']['other-test'] = $graph['baselines']['develop']['results']['example'];
+        $repository->publish(graph: $graph);
+        $repository->git('checkout', '-qb', 'feature');
+        $repository->publish();
+
+        $plan = $repository->cache()->prepare();
+        $selected = $repository->readGraph($plan);
+
+        expect($plan['baseline'])->toBe('feature');
+        expect(array_keys($selected['baselines']))->toBe([$plan['fallback']]);
+        expect($selected['baselines'][$plan['fallback']]['tree'])->toBe([]);
+        expect($selected['files'])->toBe(['app/Example.php']);
+        expect(array_keys($selected['baselines'][$plan['fallback']]['results']))->toBe(['example']);
+    });
+});
+
+test('simultaneous worktrees isolate mutable graphs and closing one preserves the other', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $repository->publish();
+        $firstRoot = $repository->worktree('first');
+        $secondRoot = $repository->worktree('second');
+        $firstCache = $repository->cache($firstRoot);
+        $secondCache = $repository->cache($secondRoot);
+        $first = $firstCache->prepare();
+        $second = $secondCache->prepare();
+        $original = $repository->readGraph($second);
+
+        file_put_contents($first['directory'].'/graph.json', '{"changed":true}');
+        file_put_contents($second['directory'].'/worker-result.json', 'second worker');
+        $firstCache->close();
+
+        expect($first['directory'])->not->toBe($second['directory']);
+        expect(is_dir($first['directory']))->toBeFalse();
+        expect($repository->readGraph($second))->toBe($original);
+        expect(file_get_contents($second['directory'].'/worker-result.json'))->toBe('second worker');
+        $secondCache->close();
+        $next = $repository->cache()->prepare();
+        $nextGraph = $repository->readGraph($next);
+        expect($nextGraph['files'])->toBe($original['files']);
+        expect($nextGraph['edges'])->toBe($original['edges']);
+        expect(array_values($nextGraph['baselines']))->toBe(array_values($original['baselines']));
+    });
+});
+
+test('completed baselines retain failed results so Pest can retry them', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $graph = $repository->graph();
+        $graph['baselines']['develop']['results']['example']['status'] = 7;
+        $graph['baselines']['develop']['results']['example']['message'] = 'Expected failure';
+        $repository->publish(graph: $graph);
+
+        $plan = $repository->cache()->prepare();
+
+        expect($repository->readGraph($plan)['baselines'][$plan['fallback']]['results']['example'])
+            ->toBe($graph['baselines']['develop']['results']['example']);
+    });
+});
+
+test('incomplete or mismatched runs cannot become reusable baselines', function (string $field, mixed $value) {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) use ($field, $value) {
+        $cache = $repository->cache();
+        $plan = $cache->prepare();
+        $graph = $repository->graph();
+        $graph['baselines']['develop'][$field] = $value;
+        file_put_contents($plan['directory'].'/graph.json', json_encode($graph, JSON_THROW_ON_ERROR));
+
+        expect($cache->publish())->toBeFalse();
+        $cache->close();
+        expect($repository->cache()->prepare()['baseline'])->toBeNull();
+    });
+})->with([
+    'incomplete suite' => ['complete', false],
+    'wrong commit' => ['sha', str_repeat('0', 40)],
+    'missing results' => ['results', []],
+]);
+
+test('malformed graph output leaves the previous complete snapshot intact', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $repository->publish();
+        $cache = $repository->cache();
+        $plan = $cache->prepare();
+        file_put_contents($plan['directory'].'/graph.json', '{');
+
+        expect($cache->publish())->toBeFalse();
+        $cache->close();
+        expect($repository->cache()->prepare()['baseline'])->toBe('develop');
+    });
+});
+
+test('changed structural inputs cannot reuse a previous snapshot', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $repository->publish();
+        $repository->write('composer.lock', '{"packages":[{"name":"example/new-package"}]}');
+
+        $plan = $repository->cache()->prepare();
+
+        expect($plan['baseline'])->toBeNull();
+        expect(is_file($plan['directory'].'/graph.json'))->toBeFalse();
+    });
+});
+
+test('a commit created during the run prevents publication of stale results', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $cache = $repository->cache();
+        $plan = $cache->prepare();
+        file_put_contents($plan['directory'].'/graph.json', json_encode($repository->graph(), JSON_THROW_ON_ERROR));
+        $repository->write('app/Example.php', '<?php return 2;');
+        $repository->commit('Changed during run');
+
+        expect($cache->publish())->toBeFalse();
+        $cache->close();
+        expect($repository->cache()->prepare()['baseline'])->toBeNull();
+    });
+});
+
+test('an explicit fresh run does not destroy snapshots needed by other worktrees', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $repository->publish();
+        $cache = $repository->cache();
+
+        $plan = $cache->prepare(true);
+
+        expect($plan['baseline'])->toBeNull();
+        expect(is_file($plan['directory'].'/graph.json'))->toBeFalse();
+        $cache->close();
+        expect($repository->cache()->prepare()['baseline'])->toBe('develop');
+    });
+});
+
+test('a run without its own completed baseline cannot publish seeded results', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $repository->publish();
+        $cache = $repository->cache();
+        $plan = $cache->prepare();
+
+        expect($cache->publish())->toBeFalse();
+        $seed = $repository->readGraph($plan);
+        file_put_contents($plan['directory'].'/graph.json', json_encode($seed, JSON_THROW_ON_ERROR));
+        expect($cache->publish())->toBeFalse();
+        $cache->close();
+        expect($repository->cache()->prepare()['baseline'])->toBe('develop');
+    });
+});
+
+test('explain describes a reachable baseline without creating a run directory', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $repository->publish();
+        $cache = $repository->cache();
+        $plan = $cache->explain();
+
+        expect($plan['baseline'])->toBe('develop')
+            ->and($plan['reason'])->toBe('reuse current branch snapshot');
+        $cache->close();
+        expect(glob($repository->directory.'/cache/pcov/local-inputs/runs/*') ?: [])->toBe([]);
+    });
+});
+
+test('explain reports an explicit baseline rebuild even when a snapshot exists', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $repository->publish();
+
+        $plan = $repository->cache()->explain(fresh: true);
+
+        expect($plan['baseline'])->toBeNull()
+            ->and($plan['reason'])->toBe('explicit baseline rebuild');
+        expect(glob($repository->directory.'/cache/pcov/local-inputs/runs/*') ?: [])->toBe([]);
+    });
+});
+
+test('uncommitted source changes during a run prevent publishing its results', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $cache = $repository->cache();
+        $plan = $cache->prepare(true);
+        $graph = $repository->graph();
+        $repository->write('app/Example.php', '<?php return 2;');
+        file_put_contents($plan['directory'].'/graph.json', json_encode($graph, JSON_THROW_ON_ERROR));
+
+        expect($cache->publish())->toBeFalse();
+        $cache->close();
+        expect($repository->cache()->prepare()['baseline'])->toBeNull();
+    });
+});
+
+function withTiaCacheRepository(Closure $callback): void
+{
+    $repository = new TiaCacheRepository;
+    try {
+        $callback($repository);
+    } finally {
+        $repository->cleanup();
+    }
+}
+
+final class TiaCacheRepository
+{
+    public readonly string $directory;
+
+    public readonly string $root;
+
+    private readonly string $storage;
+
+    /** @var list<TiaCache> */
+    private array $caches = [];
+
+    public function __construct()
+    {
+        $this->directory = sys_get_temp_dir().'/tia-performance-'.bin2hex(random_bytes(8));
+        $this->root = $this->directory.'/project with spaces';
+        $this->storage = $this->directory.'/cache/pcov/local-inputs';
+        (new Filesystem)->makeDirectory($this->root, 0700, true);
+        $this->git('init', '--quiet', '--initial-branch=develop');
+        $this->write('app/Example.php', '<?php return 1;');
+        $this->write('tests/Feature/ExampleTest.php', '<?php // Test fixture');
+        $this->write('composer.lock', '{"packages":[]}');
+        $this->commit('Initial test repository');
+    }
+
+    public function git(string ...$arguments): string
+    {
+        return $this->gitAt($this->root, ...$arguments);
+    }
+
+    private function gitAt(string $root, string ...$arguments): string
+    {
+        $process = new Process([
+            'git', '-c', 'user.name=TIA Tests', '-c', 'user.email=tia@example.test',
+            '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath='.$this->directory.'/no-hooks',
+            '-c', 'core.autocrlf=false', ...$arguments,
+        ], $root);
+        $process->mustRun();
+
+        return trim($process->getOutput());
+    }
+
+    public function write(string $path, string $contents): void
+    {
+        (new Filesystem)->ensureDirectoryExists(dirname($this->root.'/'.$path));
+        file_put_contents($this->root.'/'.$path, $contents);
+    }
+
+    public function commit(string $message): void
+    {
+        $this->git('add', '.');
+        $this->git('commit', '--quiet', '-m', $message);
+    }
+
+    public function worktree(string $branch): string
+    {
+        $path = $this->directory.'/worktree '.$branch;
+        $this->git('worktree', 'add', '--quiet', '-b', $branch, $path);
+
+        return $path;
+    }
+
+    public function cache(?string $root = null): TiaCache
+    {
+        $root ??= $this->root;
+        $cache = new TiaCache($root, $this->storage, Fingerprint::compute($root));
+        $this->caches[] = $cache;
+
+        return $cache;
+    }
+
+    /** @return array<string, mixed> */
+    public function graph(): array
+    {
+        $branch = $this->git('branch', '--show-current');
+
+        return [
+            'schema' => 1,
+            'fingerprint' => Fingerprint::compute($this->root),
+            'files' => ['app/Example.php'],
+            'edges' => ['tests/Feature/ExampleTest.php' => [0]],
+            'baselines' => [$branch => [
+                'sha' => $this->git('rev-parse', 'HEAD'),
+                'tree' => [],
+                'complete' => true,
+                'results' => ['example' => [
+                    'status' => 0, 'message' => '', 'time' => 0.01,
+                    'assertions' => 1, 'file' => 'tests/Feature/ExampleTest.php',
+                ]],
+            ]],
+            'test_tables' => [],
+            'test_inertia_components' => [],
+            'js_file_to_components' => [],
+        ];
+    }
+
+    /** @param  array<string, mixed>|null  $graph */
+    public function publish(?array $graph = null): void
+    {
+        $cache = $this->cache();
+        $plan = $cache->prepare(true);
+        file_put_contents($plan['directory'].'/graph.json', json_encode($graph ?? $this->graph(), JSON_THROW_ON_ERROR));
+        if (! $cache->publish()) {
+            throw new RuntimeException('The test fixture baseline could not be published.');
+        }
+        $cache->close();
+    }
+
+    /**
+     * @param  array{directory: string}  $plan
+     * @return array<string, mixed>
+     */
+    public function readGraph(array $plan): array
+    {
+        return json_decode(file_get_contents($plan['directory'].'/graph.json'), true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    public function cleanup(): void
+    {
+        foreach ($this->caches as $cache) {
+            $cache->close();
+        }
+        (new Filesystem)->deleteDirectory($this->directory);
+    }
+}

@@ -1,0 +1,11 @@
+/vendor/
+/node_modules/
+/.pest/
+/.phpunit.cache/
+/.phpunit.result.cache
+/.env
+/.env.*
+!.env.example
+/auth.json
+/.npmrc
+.DS_Store

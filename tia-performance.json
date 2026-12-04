@@ -1,0 +1,8 @@
+{
+    "frontend": "none",
+    "watch": {
+        "src/**/*": "tests",
+        "bin/tia-performance": "tests",
+        "tests/node/**/*": "tests"
+    }
+}

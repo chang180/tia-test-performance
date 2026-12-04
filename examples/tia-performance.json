@@ -1,0 +1,11 @@
+{
+    "frontend": "auto",
+    "wayfinder": null,
+    "inherit_env": false,
+    "serialize_runs": true,
+    "processes": 6,
+    "default_branch": "main",
+    "extra_inputs": [],
+    "full_only_env": [],
+    "watch": {}
+}
