@@ -11,7 +11,7 @@ Reusable, opt-in Pest 5 test impact analysis for Laravel and other PHP projects.
 
 ## Install in another project
 
-This repository is publicly viewable but is not published to Packagist. No open-source license has been granted; the Composer license remains proprietary. Installation and reuse require appropriate authorization:
+MIT-licensed and publicly available on GitHub. The package is not published to Packagist yet:
 ```sh
 composer config repositories.tia-test-performance vcs https://github.com/chang180/tia-test-performance.git
 composer require --dev chang180/tia-test-performance:^0.1
@@ -105,3 +105,7 @@ Test the CLI using `composer test:full`, `composer test:fast`, and `composer tes
 See [initial validation](docs/validation.md) for measured results and limitations.
 
 See [comparison and roadmap](docs/comparison-and-roadmap.md) for related tools and planned improvements.
+
+## License
+
+[MIT](LICENSE). Copyright (c) 2026 chang180. The license permits reuse and redistribution with the copyright and permission notice, and includes the standard warranty disclaimer and limitation of liability.

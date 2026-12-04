@@ -15,5 +15,6 @@
     },
     "overrides": {
         "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0"
-    }
+    },
+    "license": "MIT"
 }

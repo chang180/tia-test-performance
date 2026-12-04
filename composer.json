@@ -2,7 +2,7 @@
     "name": "chang180/tia-test-performance",
     "description": "Worktree-aware Pest TIA runner with Vite/Vue dependency analysis",
     "type": "library",
-    "license": "proprietary",
+    "license": "MIT",
     "require": {
         "php": "^8.4",
         "ext-simplexml": "*",
