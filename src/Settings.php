@@ -11,6 +11,7 @@ final readonly class Settings
 {
     public function __construct(
         public string $frontend = 'auto',
+        public bool $vitest = false,
         public ?bool $wayfinder = null,
         public bool $inheritEnv = false,
         public bool $serializeRuns = true,
@@ -47,12 +48,13 @@ final readonly class Settings
             return new self;
         }
         $data = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
-        if (! is_array($data) || array_diff(array_keys($data), ['frontend', 'wayfinder', 'inherit_env', 'serialize_runs', 'processes', 'default_branch', 'extra_inputs', 'full_only_env', 'watch']) !== []) {
+        if (! is_array($data) || array_diff(array_keys($data), ['frontend', 'vitest', 'wayfinder', 'inherit_env', 'serialize_runs', 'processes', 'default_branch', 'extra_inputs', 'full_only_env', 'watch']) !== []) {
             throw new RuntimeException('Invalid tia-performance.json; see the example configuration.');
         }
 
         return new self(
             frontend: $data['frontend'] ?? 'auto',
+            vitest: $data['vitest'] ?? false,
             wayfinder: $data['wayfinder'] ?? null,
             inheritEnv: $data['inherit_env'] ?? false,
             serializeRuns: $data['serialize_runs'] ?? true,

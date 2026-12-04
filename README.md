@@ -1,20 +1,24 @@
 # TIA Test Performance
 
-Reusable, opt-in Pest 5 test impact analysis for Laravel and other PHP projects. Isolated dependency graph snapshots are shared across Git worktrees; an optional Vite/Vue resolver handles Inertia pages. This is a Composer development dependency, not a web service.
+Lightweight, local Pest 5 test impact analysis for PHP projects deployed on Linux. Development machines can use macOS, Linux or Windows with the required tooling. PCOV builds the PHP baseline; compatible snapshots can be shared between worktrees on the same machine. Optional adapters connect Inertia Vue pages to PHP tests and execute affected frontend tests with the consumer's Vitest.
+
+The package runs only when a test command is invoked. Install it with `--dev`; production installs with `composer install --no-dev` exclude it. No application provider, background process, watcher, telemetry or remote cache is installed.
 
 ## Requirements
 
 - PHP 8.4+, SimpleXML, Git, Composer and Pest 5.3.7 (verified experimental cache contract).
-- PCOV preferred; Xdebug supported. Without either coverage driver, fast mode runs the full suite.
+- PCOV is the only supported PHP coverage driver. Without PCOV, `fast` executes a real full PHP suite and cannot build/reuse TIA; `baseline` fails with an installation message. The runner enables PCOV only for its test processes. Keep `pcov.enabled=0` in the normal PHP configuration.
 - Vue adapter: Node 22.18+ / 24.11+ / 26+, Vite+ 1.9.0 (core 8.4.0), Vue 3.5, Vue plugin 6, TypeScript 6.0.3. Install these in the consumer project. TypeScript 7 changes the AST API and is not supported yet.
+- Optional frontend tests: a consumer-installed Vitest or Vite+ with Vitest 5.1.x and one configured test project. The adapter resolves the local installation; it never installs or downloads Node packages.
 - A committed Git HEAD. Worktrees in one clone share the Git common directory.
+- Platform support is a target, not a claim that every OS/PHP combination has already passed verification. See [validation](docs/validation.md) for actually tested environments; the deployment target remains Linux.
 
 ## Install in another project
 
 MIT-licensed and publicly available on GitHub. The package is not published to Packagist yet:
 ```sh
 composer config repositories.tia-test-performance vcs https://github.com/chang180/tia-test-performance.git
-composer require --dev chang180/tia-test-performance:^0.1
+composer require --dev chang180/tia-test-performance:^0.2
 ```
 
 For local development use a Composer path repository. Add the following once to the existing `tests/Pest.php`, preserving all existing test setup:
@@ -46,7 +50,9 @@ composer test:fast
 composer test:fast -- --explain
 composer test:fast -- --processes=4
 ```
-Fast builds an initial baseline when needed, then replays unaffected results. Baseline forces a rebuild; full disables TIA and coverage. Explain does not execute tests or Vite (it may prepare opted-in worktree inputs).
+Fast executes all PHP tests to build a baseline when none is valid, then replays unaffected results. Baseline forces a complete local rebuild; full disables PHP TIA and coverage. If Vitest is enabled, baseline/full also execute the full frontend suite. Explain does not execute tests, Node or Vite (it may prepare opted-in worktree inputs).
+
+Every development machine must build its own baseline. There is no CI-baseline import or remote reuse. A random identity kept outside the repository is hashed into local compatibility checks, so copying `.git` alone cannot transfer another machine's passing baseline. It lives under `LOCALAPPDATA/tia-test-performance` on Windows or `XDG_STATE_HOME/tia-test-performance` (otherwise `~/.local/state/tia-test-performance`) on Unix. Use a distinct local state directory for each machine/container if home directories are shared. Never copy the identity together with caches.
 
 ## Configuration
 
@@ -55,10 +61,11 @@ Copy `examples/tia-performance.json` to the consumer root as `tia-performance.js
 | Key | Default | Purpose |
 | --- | --- | --- |
 | frontend | auto | Detect Inertia Vue pages under resources/js/pages or Pages; vite-vue explicitly enables; none is for PHP-only projects |
+| vitest | false | Opt in to one-shot local frontend tests; disabled adds no Node process |
 | wayfinder | null | Auto-detect installed Laravel Wayfinder; override true/false if needed |
 | inherit_env | false | Opt in to copying missing .env, .env.testing, .env.local and .env.testing.local from the main checkout; never overwrite |
 | serialize_runs | true | Serialize cooperating runners in one clone to protect shared test databases |
-| processes | 6 | Parallel workers |
+| processes | 6 | Fixed generic PHP worker count; an AI agent may measure and choose a local --processes=N override |
 | default_branch | main | Pest fallback branch; use develop where appropriate |
 | extra_inputs | [] | Explicit project-relative local files whose hashes affect cache compatibility; missing files fail clearly |
 | full_only_env | [] | Environment flags requiring real full tests, e.g. tests that create artifacts or use external services |
@@ -68,7 +75,7 @@ The default watch list covers Laravel routes, config, bootstrap, migrations, see
 
 ## Vue / Vite+
 
-The adapter uses the consumer's real Vite plugins and Vue transforms. It follows aliases, dynamic/glob imports, virtual modules, SFCs, types and assets; combines previous and current edges for selection; and associates resolvable JS tests. PHP TIA does not execute JS tests.
+The adapter uses the consumer's real Vite plugins and Vue transforms. It follows aliases, dynamic/glob imports, virtual modules, SFCs, types and assets; combines previous and current edges for selection; and associates resolvable JS tests. PHP replay does not assert frontend behavior; enable the separate Vitest step below to execute JS tests.
 
 Use the graph-mode flag to disable side-effecting plugins (font downloads, TLS setup, route generation) while preserving Vue/Inertia transforms:
 ```ts
@@ -77,13 +84,31 @@ const buildingTiaGraph = process.env.TIA_PERFORMANCE_GRAPH === '1';
 ```
 See `examples/vite.config.ts` for an illustrative config. The adapter disables asset writes, manifests and dev server startup; third-party plugin side effects require explicit guards. Wayfinder only generates when all its generated directories are absent. Partial inputs or untrustworthy frontend graphs cause real full regression instead of publishing a TIA snapshot.
 
+## Optional Vitest
+
+For a project that already uses Vitest or Vite+, enable one setting:
+```json
+{
+  "vitest": true
+}
+```
+Keep the existing Vite/Vitest configuration and test scripts. Use `frontend: "none"` for a project without the supported Inertia Vue layout; Vitest execution is independent of that PHP page mapping.
+
+The same `test:full`, `test:baseline` and `test:fast` commands then run the optional frontend step after PHP tests. The first run on this machine/worktree is a complete frontend run. A small local success receipt compares file contents against the last successful execution, including committed edits and ignored environment/explicit input files. Unchanged inputs skip Vitest with an explicit message. Supported source-only edits use one Vitest process with `related ... --run` selection and recorded dependencies. Dependency records are isolated beside the per-worktree receipt, including when worktrees share `node_modules`. The initial integration accepts a single Vitest project and rejects unsupported project/cache layouts before tests begin. The adapter starts no watcher or list-before-run pass, and does not enable JavaScript coverage reporting.
+
+Configuration/environment/dependency changes, added or removed files, unknown inputs, a missing receipt, a previous failure or an interrupted run require full frontend tests. Frontend failure makes the combined command fail, even when PHP passed. Inputs changing during execution cannot advance the successful receipt. PHP snapshots and frontend results remain distinct.
+
+Vitest records modules actually loaded by tests; it cannot infer every arbitrary file read or external service. Put ignored fixture files and ignored files in a custom `envDir` in `extra_inputs`, and use full mode for mutable external state. Automatic ignored input discovery covers root `.env*` and common source/fixture directories. Keep generated reports and test caches in `.gitignore`; unknown repository changes conservatively request a full frontend run. Directory symlinks inside source inputs currently fail explicitly; a shared `node_modules` symlink is supported. The adapter deliberately does not rely on `--since-last-run` timestamps or only the current Git diff. See [the integration decisions](docs/comparison-and-roadmap.md).
+
+The PHP/Inertia resolver still rebuilds the real Vite graph when needed by PHP TIA. Vitest integration does not eliminate that cost. Persistent reuse of that graph requires a complete input identity and is deferred.
+
 ## Laravel test performance
 
 Use explicit, dedicated test database credentials in phpunit.xml and Laravel parallel worker databases. Never use production or development data. The repository-wide lock covers cooperating runners in one clone, not direct Pest invocations or separate clones. For feature tests not asserting asset delivery, use `$this->withoutVite()` and disable SSR through test-specific Inertia config. Retain frontend checks, types, builds and browser tests.
 
 ## Reliability and limits
 
-- Snapshots live under the Git common directory, separate by coverage driver and hashed local inputs. Reuse only reachable, structurally compatible completed graphs. Failed tests remain eligible for rerun; interrupted runs do not publish.
+- Snapshots live under the Git common directory, scoped to PCOV and hashed machine/local inputs. Reuse only reachable, structurally compatible completed graphs. Failed tests remain eligible for rerun; interrupted runs do not publish.
 - Full regression remains required for releases, shared infrastructure, security and other high-risk changes. Report affected and replayed separately. TIA is not guaranteed to be faster for every change.
 - Pest internal APIs are deliberately pinned; upgrades require regression tests. Other frontend frameworks, untested platform versions, custom loaders and unusual dynamic inputs are not guaranteed. Use explicit watch/input settings or full mode.
 - No application credentials, database files, dependency graphs or private environment files belong in Git.
@@ -100,7 +125,7 @@ Test the CLI using `composer test:full`, `composer test:fast`, and `composer tes
 
 ## 繁體中文摘要
 
-本專案將 TIA 測試執行器、跨 worktree 快取與 Vue/Vite 依賴解析抽成可重用 Composer 套件。日常使用 test:fast，重大變更、外部服務與 release 使用真全測。首次建圖後可重用快取，前端測試仍需獨立執行。請先讀取範例設定，再依專案調整測試資料庫及 Vite graph mode。
+本套件專注部署到 Linux 的 PHP 專案，開發機可使用 macOS、Linux 或 Windows，PHP TIA 只採用 PCOV。每臺開發機必須自行執行完整基準；同機 worktree 可重用相容的 PHP 快取。套件只在執行測試指令時運作，不加入常駐服務、跨機器基準或自動調參。日常使用 test:fast，重大變更、外部服務與 release 使用真全測。設定 vitest: true 可接上專案既有 Vitest，實際執行前端測試並傳遞失敗。預設仍維持 6 個 PHP workers，由 AI agent 評估開發機後才能另訂覆寫值。
 
 See [initial validation](docs/validation.md) for measured results and limitations.
 

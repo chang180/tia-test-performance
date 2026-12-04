@@ -1,5 +1,6 @@
 {
     "frontend": "auto",
+    "vitest": false,
     "wayfinder": null,
     "inherit_env": false,
     "serialize_runs": true,

@@ -4,7 +4,8 @@ use TiaPerformance\Settings;
 
 test('default options are safe and project independent', function () {
     $settings = new Settings;
-    expect($settings->inheritEnv)->toBeFalse()
+    expect($settings->vitest)->toBeFalse()
+        ->and($settings->inheritEnv)->toBeFalse()
         ->and($settings->serializeRuns)->toBeTrue()
         ->and($settings->defaultBranch)->toBe('main')
         ->and($settings->usesVue(sys_get_temp_dir().'/nonexistent-tia-project'))->toBeFalse();

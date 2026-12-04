@@ -10,11 +10,10 @@ final class PestIntegration
     {
         $root ??= getcwd() ?: '.';
         $settings = Settings::load($root);
-        $driver = extension_loaded('pcov') && (bool) ini_get('pcov.enabled') ? 'pcov' : 'xdebug';
 
         pest()->tia()
             ->defaultBranch(getenv('PEST_TIA_FALLBACK_BRANCH') ?: $settings->defaultBranch)
-            ->directory(getenv('PEST_TIA_DIRECTORY') ?: '.pest/tia/'.$driver)
+            ->directory(getenv('PEST_TIA_DIRECTORY') ?: '.pest/tia/pcov')
             ->watch(array_replace([
                 'config/**/*.php' => 'tests',
                 'routes/**/*.php' => 'tests',

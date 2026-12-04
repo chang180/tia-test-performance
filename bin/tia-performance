@@ -7,6 +7,7 @@ use Pest\Plugins\Tia\Fingerprint;
 use TiaPerformance\TiaCache;
 use TiaPerformance\TiaFrontend;
 use TiaPerformance\TiaInputs;
+use TiaPerformance\TiaVitest;
 use TiaPerformance\Settings;
 
 $root = getcwd();
@@ -28,17 +29,17 @@ $processes = $settings->processes;
 $explain = false;
 
 if (in_array($mode, ['--help', '-h', 'help'], true)) {
-    fwrite(STDOUT, "Usage: tia-performance full|fast|baseline [--driver=auto|pcov|xdebug] [--processes=N] [--explain]\n");
+    fwrite(STDOUT, "Usage: tia-performance full|fast|baseline [--driver=auto|pcov] [--processes=N] [--explain]\n");
     exit(0);
 }
 
 if (! in_array($mode, ['full', 'fast', 'baseline'], true)) {
-    fwrite(STDERR, "Usage: tia-performance full|fast|baseline [--driver=auto|pcov|xdebug] [--processes=N] [--explain]\n");
+    fwrite(STDERR, "Usage: tia-performance full|fast|baseline [--driver=auto|pcov] [--processes=N] [--explain]\n");
     exit(2);
 }
 
 foreach (array_slice($argv, 2) as $argument) {
-    if (preg_match('/^--driver=(auto|pcov|xdebug)$/', $argument, $matches)) {
+    if (preg_match('/^--driver=(auto|pcov)$/', $argument, $matches)) {
         $driver = $matches[1];
     } elseif (preg_match('/^--processes=([1-9][0-9]*)$/', $argument, $matches)) {
         $processes = (int) $matches[1];
@@ -58,7 +59,7 @@ if (is_file(getenv('APP_CONFIG_CACHE') ?: $root.'/bootstrap/cache/config.php')) 
 if ($mode === 'full') {
     $driver = 'none';
 } elseif ($driver === 'auto') {
-    $driver = extension_loaded('pcov') ? 'pcov' : (extension_loaded('xdebug') ? 'xdebug' : 'none');
+    $driver = extension_loaded('pcov') ? 'pcov' : 'none';
 } elseif (! extension_loaded($driver)) {
     fwrite(STDERR, "Requested coverage driver is not installed: {$driver}\n");
     exit(2);
@@ -72,12 +73,12 @@ foreach ($settings->fullOnlyEnv as $flag) {
 }
 
 if ($driver === 'none' && $mode === 'baseline') {
-    fwrite(STDERR, "Install PCOV or Xdebug before building a TIA baseline.\n");
+    fwrite(STDERR, "Install PCOV before building a local TIA baseline.\n");
     exit(2);
 }
 
 if ($driver === 'none' && $mode === 'fast') {
-    fwrite(STDOUT, "No coverage driver; falling back to a real full regression.\n");
+    fwrite(STDOUT, "PCOV is not installed; running a real full regression. No TIA baseline can be built or reused.\n");
     $mode = 'full';
 }
 
@@ -188,7 +189,7 @@ try {
         $exit = 0;
     } elseif (! $explain) {
         fwrite(STDOUT, "Test mode: {$mode}; coverage: {$driver}; workers: {$processes}\n");
-        putenv('XDEBUG_MODE='.($driver === 'xdebug' ? 'coverage' : 'off'));
+        putenv('XDEBUG_MODE=off');
         $pcov = $driver === 'pcov' ? '1' : '0';
         $passthru = '-d pcov.enabled='.$pcov;
         if ($driver === 'pcov') {
@@ -209,7 +210,6 @@ try {
 
         $process = proc_open($arguments, [STDIN, STDOUT, STDERR], $pipes, $root);
         $exit = is_resource($process) ? proc_close($process) : 1;
-        printf("Wall time: %.2f seconds (including TIA preparation)\n", microtime(true) - $runStarted);
 
         if ($cache !== null) {
             if ($before !== TiaInputs::digest($local->fingerprint()) || ($frontend !== null && ! $frontend->finalize()) || ! $cache->publish()) {
@@ -225,6 +225,13 @@ try {
                 fwrite(STDOUT, "TIA baseline published; failed or unknown results will be retried on the next run.\n");
             }
         }
+        if ($settings->vitest) {
+            $frontendExit = TiaVitest::run($root, $mode, $settings);
+            if ($exit === 0) {
+                $exit = $frontendExit;
+            }
+        }
+        printf("Wall time: %.2f seconds (including TIA preparation and enabled frontend tests)\n", microtime(true) - $runStarted);
     }
 } catch (Throwable $exception) {
     fwrite(STDERR, 'Test runner: '.$exception->getMessage()."\n");

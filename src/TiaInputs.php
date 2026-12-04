@@ -78,9 +78,9 @@ final readonly class TiaInputs
         $phpunitKeys = $phpunit === false
             ? []
             : array_map(strval(...), $phpunit->xpath('/phpunit/php/env/@name') ?: []);
-        $inputs = ['runtime' => [PHP_VERSION, PHP_OS_FAMILY, PHP_INT_SIZE, $this->driver, phpversion($this->driver)]];
+        $inputs = ['runtime' => [PHP_VERSION, PHP_OS_FAMILY, PHP_INT_SIZE, $this->driver, phpversion($this->driver), LocalMachine::identity()]];
         $inputs['settings'] = $this->settings;
-        $inputs['package'] = hash_file('sha256', __DIR__.'/TiaInputs.php').hash_file('sha256', __DIR__.'/TiaCache.php').hash_file('sha256', __DIR__.'/TiaFrontend.php').hash_file('sha256', __DIR__.'/tia-vite-deps.mjs');
+        $inputs['package'] = $this->packageFingerprint();
         $environmentKeys = $this->referencedEnvironmentKeys();
         foreach (self::ENV_FILES as $path) {
             $absolute = $this->root.'/'.$path;
@@ -107,6 +107,24 @@ final readonly class TiaInputs
         }
 
         return array_map(fn (mixed $value): string => hash('sha256', serialize($value)), $inputs);
+    }
+
+    /** @return array<string, string> */
+    private function packageFingerprint(): array
+    {
+        $files = [dirname(__DIR__).'/bin/tia-performance', ...(glob(__DIR__.'/*.php') ?: []), ...(glob(__DIR__.'/*.mjs') ?: [])];
+        sort($files, SORT_STRING);
+        $fingerprint = [];
+        foreach ($files as $file) {
+            $hash = is_file($file) ? hash_file('sha256', $file) : false;
+            if ($hash === false) {
+                throw new RuntimeException('Cannot fingerprint the installed TIA package implementation.');
+            }
+            $name = str_replace('\\', '/', substr($file, strlen(dirname(__DIR__)) + 1));
+            $fingerprint[$name] = $hash;
+        }
+
+        return $fingerprint;
     }
 
     /** @return array<string, true> */
