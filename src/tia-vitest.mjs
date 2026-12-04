@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
-const schema = 1;
+const schema = 2;
 const sourceDirectories = ['src', 'resources', 'tests', 'test', 'fixtures'];
 const excludedDirectories = new Set(['.git', 'node_modules', 'vendor', '.vite', '.vitest-cache', 'coverage']);
 const volatileEnvironment = new Set(['PWD', 'OLDPWD', 'SHLVL', '_', 'XDEBUG_HANDLER_SETTINGS', 'PEST_TIA_DIRECTORY', 'PEST_TIA_FALLBACK_BRANCH', 'PEST_TIA_FALLBACK_REF']);
@@ -43,17 +43,48 @@ export async function resolveVitest(root) {
     return { entry, api: createRequire(manifestPath).resolve('vitest/node'), version: manifest.version };
 }
 
-async function fileDigest(path) {
+function assertLocalTree(root, path) {
+    const local = relative(root, path);
+    if (!local || isAbsolute(local) || local === '..' || local.startsWith('..' + sep)
+        || local.split(sep).some((part) => excludedDirectories.has(part))) {
+        throw new Error('Directory-link inputs must stay inside the project and outside excluded dependency/cache directories.');
+    }
+}
+
+async function treeDigest(directory, root, ancestors) {
+    assertLocalTree(root, directory);
+    if (ancestors.has(directory)) throw new Error('Cyclic directory link in frontend inputs.');
+    const branch = new Set(ancestors).add(directory);
+    const entries = (await readdir(directory)).sort();
+    const contents = [];
+    for (const name of entries) {
+        if (excludedDirectories.has(name)) {
+            throw new Error('Directory-link inputs cannot include excluded dependency/cache directories.');
+        }
+        const digest = await fileDigest(join(directory, name), root, branch);
+        if (digest === null) throw new Error('Directory-link contents changed while collecting frontend inputs.');
+        contents.push([name, digest]);
+    }
+    return hash(JSON.stringify(['directory', contents]));
+}
+
+async function fileDigest(path, root = null, ancestors = new Set(), onLink = () => {}) {
     try {
         const stat = await lstat(path);
         if (stat.isSymbolicLink()) {
+            onLink();
             const target = await readlink(path);
             const resolved = await realpath(path);
-            if ((await lstat(resolved)).isDirectory()) {
-                throw new Error('Directory symlinks inside frontend inputs are unsupported; use a real source directory.');
+            const targetStat = await lstat(resolved);
+            if (targetStat.isDirectory()) {
+                if (root === null) throw new Error('Directory-link inputs require a project root.');
+                return hash(JSON.stringify(['directory-link', target, await treeDigest(resolved, root, ancestors)]));
             }
+            if (ancestors.size > 0) assertLocalTree(root, resolved);
+            if (!targetStat.isFile()) throw new Error('A linked frontend input is not a regular file.');
             return hash(Buffer.concat([Buffer.from(target + '\0'), await readFile(path)]));
         }
+        if (stat.isDirectory() && ancestors.size > 0) return treeDigest(path, root, ancestors);
         if (!stat.isFile()) throw new Error('A frontend input is not a regular file.');
         return hash(await readFile(path));
     } catch (error) {
@@ -104,11 +135,12 @@ async function snapshot(root, stateFile, environmentDigest, tool, environment) {
         paths.add(path);
     }
     const files = Object.create(null);
+    const linkedInputs = new Set();
     for (const path of [...paths].sort()) {
         // A custom receipt location must never fingerprint itself.
         if (resolve(root, path) === stateFile || resolve(root, path).startsWith(stateFile + '.cache' + sep)) continue;
         if (path === '.phpunit.result.cache') continue;
-        files[path] = await fileDigest(join(root, path));
+        files[path] = await fileDigest(join(root, path), root, new Set(), () => linkedInputs.add(path));
     }
     for (const path of extraInputs) {
         if (files[path] === null) throw new Error('A configured extra_inputs file is missing: ' + path);
@@ -120,12 +152,13 @@ async function snapshot(root, stateFile, environmentDigest, tool, environment) {
         root, environmentDigest, node: process.version, platform: process.platform, arch: process.arch,
         vitest: tool.version, entry: tool.entry, adapter: await fileDigest(fileURLToPath(import.meta.url)), env,
     }));
-    return { context, files, extraInputs };
+    return { context, files, extraInputs, linkedInputs: [...linkedInputs].sort() };
 }
 
 function validReceipt(value) {
     return value?.schema === schema && value.status === 'complete'
         && typeof value.context === 'string' && /^[a-f0-9]{64}$/.test(value.context)
+        && Array.isArray(value.linkedInputs) && value.linkedInputs.every((path) => typeof path === 'string')
         && value.files && typeof value.files === 'object' && !Array.isArray(value.files)
         && Object.values(value.files).every((digest) => digest === null || /^[a-f0-9]{64}$/.test(digest));
 }
@@ -141,7 +174,8 @@ export function chooseRun(mode, previous, current) {
         previous.files[path] && current.files[path]
         && /\.(?:[cm]?[jt]sx?|vue)$/.test(path)
         && !/(?:^|\/)(?:[^/]*config[^/]*|setup[^/]*|global[-_.]?setup[^/]*|__mocks__)(?:\/|$)/i.test(path)
-        && !current.extraInputs.includes(path));
+        && !current.extraInputs.includes(path)
+        && !current.linkedInputs.includes(path) && !previous.linkedInputs.includes(path));
     return { kind: sourceOnly ? 'related' : 'full', paths };
 }
 

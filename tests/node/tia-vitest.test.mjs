@@ -165,6 +165,48 @@ test('corrupt/foreign receipt and missing explicit fixture cannot produce a warm
     assert.equal(JSON.parse(await readFile(state, 'utf8')).status, 'in-progress');
 });
 
+test('tracked directory links hash local target content and use full selection when changed', async (t) => {
+    const { root, state } = await fixture(t);
+    await write(root, 'ignored/shared/nested/value.txt', 'initial');
+    await symlink(join(root, 'ignored/shared'), join(root, 'linked.ts'), process.platform === 'win32' ? 'junction' : 'dir');
+    await execute('git', ['add', 'linked.ts'], { cwd: root });
+    const { run, calls } = fakeRunner(root, state);
+    assert.equal(await run(), 0);
+    assert.equal(await run(), 0);
+    assert.equal(calls.length, 1);
+    await write(root, 'ignored/shared/nested/value.txt', 'changed');
+    assert.equal(await run(), 0);
+    assert.equal(calls[1].args[0], 'run', 'directory links never use source-only selection');
+    assert.equal(await run(), 0);
+    assert.equal(calls.length, 2);
+    await write(root, 'ignored/shared/nested/new.txt', 'new input');
+    await run();
+    assert.equal(calls[2].args[0], 'run');
+    await rm(join(root, 'ignored/shared/nested/new.txt'));
+    await run();
+    assert.equal(calls[3].args[0], 'run');
+    assert.ok(!(await readFile(state, 'utf8')).includes('new input'));
+});
+
+test('external and cyclic directory links fail closed without a reusable receipt', async (t) => {
+    const { root, state } = await fixture(t);
+    const outside = await realpath(await mkdtemp(join(tmpdir(), 'tia external input ')));
+    t.after(() => rm(outside, { recursive: true, force: true }));
+    await write(outside, 'unrelated.txt', 'outside project');
+    const link = join(root, 'src/linked');
+    await symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+    const { run, calls } = fakeRunner(root, state);
+    await assert.rejects(run(), /stay inside the project/);
+    assert.equal(calls.length, 0);
+    assert.equal(JSON.parse(await readFile(state, 'utf8')).status, 'in-progress');
+    await rm(link);
+    await write(root, 'ignored/loop/inside.txt', 'fixture');
+    await symlink(join(root, 'ignored/loop'), join(root, 'ignored/loop/self'), process.platform === 'win32' ? 'junction' : 'dir');
+    await symlink(join(root, 'ignored/loop'), link, process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(run(), /Cyclic directory link/);
+    assert.equal(calls.length, 0);
+});
+
 test('Vitest is resolved from local packages and missing tools are an error', async (t) => {
     const { root } = await fixture(t);
     const tool = await resolveVitest(root);

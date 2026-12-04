@@ -50,3 +50,7 @@ The Vitest adapter regressions use real Vitest for Vue SFCs, executed variable d
 The real Composer consumer exposed changing XDEBUG_HANDLER_SETTINGS restart bookkeeping. That exact internal field is excluded from frontend input identity; a regression verifies that its per-invocation change does not turn a warm run into a full frontend run. This does not enable an Xdebug coverage path.
 
 These wall times describe small local fixtures and ordinary validation runs, with other work potentially running on the development host. They are not controlled cross-version benchmarks or forecasts for another application. The PHP/Inertia Vite graph still rebuilds; this release does not claim to cache that graph. Frontend support is intentionally limited to one Vitest 5.1.x project with an isolatable cache.
+
+## v0.2.1: local directory symlinks
+
+Project-local directory symlinks are recursively fingerprinted. Changed link targets and nested file additions/deletions require full frontend regression. External and cyclic directory links fail closed. The receipt schema is bumped to invalidate older frontend receipts. macOS validation: 63 PHP tests / 164 assertions, 33 Node tests (11 resolver, 22 Vitest adapter), Pint passed.
