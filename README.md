@@ -11,7 +11,7 @@ Reusable, opt-in Pest 5 test impact analysis for Laravel and other PHP projects.
 
 ## Install in another project
 
-This private repository is not published to Packagist. With GitHub access:
+This repository is publicly viewable but is not published to Packagist. No open-source license has been granted; the Composer license remains proprietary. Installation and reuse require appropriate authorization:
 ```sh
 composer config repositories.tia-test-performance vcs https://github.com/chang180/tia-test-performance.git
 composer require --dev chang180/tia-test-performance:^0.1
@@ -103,3 +103,5 @@ Test the CLI using `composer test:full`, `composer test:fast`, and `composer tes
 本專案將 TIA 測試執行器、跨 worktree 快取與 Vue/Vite 依賴解析抽成可重用 Composer 套件。日常使用 test:fast，重大變更、外部服務與 release 使用真全測。首次建圖後可重用快取，前端測試仍需獨立執行。請先讀取範例設定，再依專案調整測試資料庫及 Vite graph mode。
 
 See [initial validation](docs/validation.md) for measured results and limitations.
+
+See [comparison and roadmap](docs/comparison-and-roadmap.md) for related tools and planned improvements.
