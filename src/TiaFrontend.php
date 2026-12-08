@@ -57,24 +57,32 @@ final class TiaFrontend
         return self::validateMap(json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR));
     }
 
-    private static function prepareGeneratedInputs(string $root): void
+    public static function prepareGeneratedInputs(string $root): void
     {
-        if (is_file($root.'/resources/js/wayfinder/index.ts')
-            && is_dir($root.'/resources/js/actions') && is_dir($root.'/resources/js/routes')) {
+        if (self::hasGeneratedInputs($root)) {
             return;
         }
 
         foreach (['wayfinder', 'actions', 'routes'] as $directory) {
             $path = $root.'/resources/js/'.$directory;
             if (file_exists($path) || is_link($path)) {
-                throw new RuntimeException('Incomplete Wayfinder inputs; run php artisan wayfinder:generate --with-form to repair them before using TIA. Existing generated files were preserved.');
+                throw new RuntimeException('Incomplete Wayfinder inputs; run php artisan wayfinder:generate --with-form to repair them before testing. Existing generated files were preserved.');
             }
         }
 
         $process = new Process([PHP_BINARY, 'artisan', 'wayfinder:generate', '--with-form', '--no-interaction'], $root);
         $process->setTimeout(60);
         $process->mustRun();
-        fwrite(STDOUT, "Prepared missing Wayfinder inputs for frontend dependency resolution.\n");
+        if (! self::hasGeneratedInputs($root)) {
+            throw new RuntimeException('Wayfinder generation did not produce the required actions, routes and runtime.');
+        }
+        fwrite(STDOUT, "Prepared missing Wayfinder inputs for frontend tests.\n");
+    }
+
+    private static function hasGeneratedInputs(string $root): bool
+    {
+        return is_file($root.'/resources/js/wayfinder/index.ts')
+            && is_dir($root.'/resources/js/actions') && is_dir($root.'/resources/js/routes');
     }
 
     /** @param array<string, list<string>> $map */

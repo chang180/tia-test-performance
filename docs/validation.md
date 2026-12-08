@@ -54,3 +54,37 @@ These wall times describe small local fixtures and ordinary validation runs, wit
 ## v0.2.1: local directory symlinks
 
 Project-local directory symlinks are recursively fingerprinted. Changed link targets and nested file additions/deletions require full frontend regression. External and cyclic directory links fail closed. The receipt schema is bumped to invalidate older frontend receipts. macOS validation: 63 PHP tests / 164 assertions, 33 Node tests (11 resolver, 22 Vitest adapter), Pint passed.
+
+
+## Runtime guard and merged-snapshot follow-up (unreleased)
+
+macOS ARM64 / PHP 8.4.28 / PCOV 1.0.12 / Pest 5.3.7 / Vitest 5.1.2. No dependency versions changed.
+
+| Check | Observed result |
+| --- | --- |
+| PHP unit suite | 114 passed, 380 assertions |
+| Node resolver and Vitest adapter suite | 33 passed, 0 failed |
+| Pint and Composer validation | Pass; deliberate exact Pest pin warning retained |
+| Package true full | 114 passed, 4.86 s wall time |
+| Package PCOV baseline | 114 passed, 5.38 s wall time |
+| Package warm fast | 114 replayed, 0.51 s wall time |
+| Runtime without PCOV | Exit 2; no child tests or copied inputs |
+| Default fast without PCOV | Existing full fallback preserved |
+| Opt-in strict PCOV | Exit 2 without PCOV; explicit auto retains fallback |
+| Invalid arguments, including trailing newline and overflowing worker count | Exit 2 before preparation or child tests |
+| Opt-in AI caller normalization | Same snapshot pool for three caller labels; changed AI_BASE_URL still changes the pool |
+| Corrupt closer candidate | Older verified reachable snapshot selected |
+
+A temporary synthetic consumer used the actual runner, pinned Pest and Vitest, with the package source and cloned installed PHP dependencies. A simulated Wayfinder generator created all three required output directories. Real Vitest imported the generated route. No production data, application credentials or external services were used.
+
+| Synthetic consumer scenario | PHP actual / replayed | Frontend | Wall time |
+| --- | --- | --- | --- |
+| Initial develop baseline (cursor label) | 2 / 0 | 1 passed | 1.09 s |
+| Fresh linked worktree full (claude label) | 2 / 0 | 1 passed; inherited missing env and generated route files | 0.81 s |
+| Committed feature change | 1 / 1 | 1 passed | 1.01 s |
+| No-ff merge into develop (codex label), old develop snapshot retained | 0 / 2 | 1 passed | 0.95 s |
+| Same content under opencode label | 0 / 2 | unchanged; not run | 0.61 s |
+
+The merged invocation selected the verified feature snapshot without deleting or modifying the old develop snapshot. The tests of ranking, reachability, integrity and dirty-tree behavior remain separate; changed-path count is a selection heuristic, never a substitute for Pest content comparison.
+
+The first integration harness used a regular redirected output file and omitted some parent CLI diagnostics on macOS. Repeated with a pipe to capture the complete output. Direct CLI file redirection remains a diagnostic limitation; use the documented Composer scripts or pipe capture for validation logs. This follow-up does not change child-output transport. Windows/Linux and actual consumer applications with the new package revision are not yet verified. Package fingerprint changes can require one fresh local baseline on upgrade.

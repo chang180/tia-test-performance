@@ -20,6 +20,8 @@ final readonly class Settings
         public array $extraInputs = [],
         public array $fullOnlyEnv = [],
         public array $watch = [],
+        public bool $requirePcov = false,
+        public bool $normalizeAiAgent = false,
     ) {
         if (! in_array($frontend, ['auto', 'vite-vue', 'none'], true) || $processes < 1 || $defaultBranch === '') {
             throw new InvalidArgumentException('Invalid frontend, process count or default branch.');
@@ -33,6 +35,9 @@ final readonly class Settings
             if (! is_string($name) || ! preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $name)) {
                 throw new InvalidArgumentException('Invalid full_only_env variable name.');
             }
+        }
+        if ($normalizeAiAgent && in_array('AI_AGENT', $fullOnlyEnv, true)) {
+            throw new InvalidArgumentException('normalize_ai_agent cannot be combined with AI_AGENT in full_only_env.');
         }
         foreach ($watch as $glob => $directory) {
             if (! is_string($glob) || ! is_string($directory)) {
@@ -48,8 +53,14 @@ final readonly class Settings
             return new self;
         }
         $data = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
-        if (! is_array($data) || array_diff(array_keys($data), ['frontend', 'vitest', 'wayfinder', 'inherit_env', 'serialize_runs', 'processes', 'default_branch', 'extra_inputs', 'full_only_env', 'watch']) !== []) {
+        if (! is_array($data) || array_diff(array_keys($data), ['frontend', 'vitest', 'wayfinder', 'inherit_env', 'serialize_runs', 'processes', 'default_branch', 'extra_inputs', 'full_only_env', 'watch', 'require_pcov', 'normalize_ai_agent']) !== []) {
             throw new RuntimeException('Invalid tia-performance.json; see the example configuration.');
+        }
+
+        foreach (['require_pcov', 'normalize_ai_agent'] as $key) {
+            if (array_key_exists($key, $data) && ! is_bool($data[$key])) {
+                throw new RuntimeException($key.' must be a boolean.');
+            }
         }
 
         return new self(
@@ -63,6 +74,8 @@ final readonly class Settings
             extraInputs: $data['extra_inputs'] ?? [],
             fullOnlyEnv: $data['full_only_env'] ?? [],
             watch: $data['watch'] ?? [],
+            requirePcov: $data['require_pcov'] ?? false,
+            normalizeAiAgent: $data['normalize_ai_agent'] ?? false,
         );
     }
 

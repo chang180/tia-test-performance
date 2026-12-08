@@ -263,8 +263,12 @@ final class TiaCache
                 'graph' => $candidate['graph'], 'digest' => $candidate['digest'],
                 'distance' => substr_count($diff, "\0"), 'mtime' => (int) filemtime($path)];
         }
-        usort($candidates, fn (array $a, array $b): int => (($b['branch'] === $this->branch) <=> ($a['branch'] === $this->branch))
-            ?: ($a['distance'] <=> $b['distance']) ?: ($b['mtime'] <=> $a['mtime']));
+        // After merging a tested feature, its reachable commit can be much closer
+        // than the old snapshot on the target branch. Prefer the smaller diff;
+        // keep branch affinity as a tie-breaker for equally close candidates.
+        usort($candidates, fn (array $a, array $b): int => ($a['distance'] <=> $b['distance'])
+            ?: (($b['branch'] === $this->branch) <=> ($a['branch'] === $this->branch))
+            ?: ($b['mtime'] <=> $a['mtime']) ?: strcmp($a['branch'], $b['branch']));
 
         return $candidates;
     }

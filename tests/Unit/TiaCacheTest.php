@@ -65,6 +65,53 @@ test('a clean own baseline never borrows another branch dirty snapshot or result
     });
 });
 
+test('a merged feature snapshot wins over an older target branch snapshot', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $old = $repository->git('rev-parse', 'HEAD');
+        $repository->publish();
+        $repository->git('checkout', '-qb', 'feature');
+        $repository->write('app/Example.php', '<?php return 2;');
+        $repository->write('app/Other.php', '<?php return 3;');
+        $repository->commit('Tested feature');
+        $feature = $repository->git('rev-parse', 'HEAD');
+        $repository->publish();
+        $repository->git('checkout', 'develop');
+        $repository->git('merge', '--no-ff', '--no-edit', 'feature');
+
+        $cache = $repository->cache();
+        $explanation = $cache->explain();
+        $plan = $cache->prepare();
+
+        expect($feature)->not->toBe($old)
+            ->and($explanation['baseline'])->toBe('feature')
+            ->and($explanation['sha'])->toBe($feature)
+            ->and($plan['baseline'])->toBe('feature')
+            ->and($plan['sha'])->toBe($feature)
+            ->and($repository->readGraph($plan)['baselines'][$plan['fallback']]['sha'])->toBe($feature);
+        expect(count(glob($repository->directory.'/cache/pcov/local-inputs/snapshots/*.json')))->toBe(2);
+    });
+});
+
+test('a damaged closer merged snapshot is rejected in favor of a valid older one', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $old = $repository->git('rev-parse', 'HEAD');
+        $repository->publish();
+        $repository->git('checkout', '-qb', 'feature');
+        $repository->write('app/Example.php', '<?php return 2;');
+        $repository->commit('Tested feature');
+        $repository->publish();
+        $repository->git('checkout', 'develop');
+        $repository->git('merge', '--no-ff', '--no-edit', 'feature');
+
+        $directory = $repository->directory.'/cache/pcov/local-inputs/snapshots';
+        $metadata = json_decode(file_get_contents($directory.'/'.substr(hash('sha256', 'feature'), 0, 32).'.json'), true, flags: JSON_THROW_ON_ERROR);
+        file_put_contents($directory.'/'.$metadata['graph'], '{}');
+        $cache = $repository->cache();
+        expect($cache->explain()['sha'])->toBe($old);
+        expect($cache->prepare()['sha'])->toBe($old);
+    });
+});
+
 test('simultaneous worktrees isolate mutable graphs and closing one preserves the other', function () {
     withTiaCacheRepository(function (TiaCacheRepository $repository) {
         $repository->publish();

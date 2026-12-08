@@ -6,6 +6,8 @@ test('default options are safe and project independent', function () {
     $settings = new Settings;
     expect($settings->vitest)->toBeFalse()
         ->and($settings->inheritEnv)->toBeFalse()
+        ->and($settings->requirePcov)->toBeFalse()
+        ->and($settings->normalizeAiAgent)->toBeFalse()
         ->and($settings->serializeRuns)->toBeTrue()
         ->and($settings->defaultBranch)->toBe('main')
         ->and($settings->usesVue(sys_get_temp_dir().'/nonexistent-tia-project'))->toBeFalse();
@@ -18,4 +20,9 @@ test('external fixture paths cannot escape the project', function (string $path)
 test('invalid configuration is rejected', function () {
     expect(fn () => new Settings(frontend: 'unknown'))->toThrow(InvalidArgumentException::class);
     expect(fn () => new Settings(processes: 0))->toThrow(InvalidArgumentException::class);
+});
+
+test('normalizing AI_AGENT cannot conflict with a full-only flag', function () {
+    expect(fn () => new Settings(normalizeAiAgent: true, fullOnlyEnv: ['AI_AGENT']))
+        ->toThrow(InvalidArgumentException::class, 'normalize_ai_agent');
 });
