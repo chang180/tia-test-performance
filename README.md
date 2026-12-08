@@ -7,7 +7,7 @@ The package runs only when a test command is invoked. Install it with `--dev`; p
 ## Requirements
 
 - PHP 8.4+, SimpleXML, Git, Composer and Pest 5.3.7 (verified experimental cache contract).
-- PCOV is the only supported PHP coverage driver. Without PCOV, `fast` executes a real full PHP suite and cannot build/reuse TIA; `baseline` fails with an installation message. The runner enables PCOV only for its test processes. Keep `pcov.enabled=0` in the normal PHP configuration.
+- PCOV is the only supported PHP coverage driver. Without PCOV, `fast` executes a real full PHP suite and cannot build/reuse TIA; `baseline` fails with an installation message. Set `require_pcov: true` to fail fast instead of unexpectedly running the whole suite; explicit `--driver=auto` keeps the fallback. The runner enables PCOV only for its test processes. Keep `pcov.enabled=0` in the normal PHP configuration.
 - Vue adapter: Node 22.18+ / 24.11+ / 26+, Vite+ 1.9.0 (core 8.4.0), Vue 3.5, Vue plugin 6, TypeScript 6.0.3. Install these in the consumer project. TypeScript 7 changes the AST API and is not supported yet.
 - Optional frontend tests: a consumer-installed Vitest or Vite+ with Vitest 5.1.x and one configured test project. The adapter resolves the local installation; it never installs or downloads Node packages.
 - A committed Git HEAD. Worktrees in one clone share the Git common directory.
@@ -29,6 +29,7 @@ Add `/.pest/` to `.gitignore`. Merge these scripts into the existing composer.js
 ```json
 {
   "scripts": {
+    "test:runtime": "@php vendor/bin/tia-performance runtime",
     "test:fast": [
       "Composer\\Config::disableProcessTimeout",
       "@php vendor/bin/tia-performance fast"
@@ -45,11 +46,14 @@ Add `/.pest/` to `.gitignore`. Merge these scripts into the existing composer.js
 }
 ```
 ```sh
+composer test:runtime
 composer test:full
 composer test:fast
 composer test:fast -- --explain
 composer test:fast -- --processes=4
 ```
+Runtime prints the actual PHP executable, version and PCOV status without preparing inputs, executing tests or reading/writing TIA snapshots. It accepts no extra arguments and exits 2 if PCOV is missing. Run it with the same Composer/PHP used for testing. On Herd, use the project-specific `herd composer` where available.
+
 Fast executes all PHP tests to build a baseline when none is valid, then replays unaffected results. Baseline forces a complete local rebuild; full disables PHP TIA and coverage. If Vitest is enabled, baseline/full also execute the full frontend suite. Explain does not execute tests, Node or Vite (it may prepare opted-in worktree inputs).
 
 Every development machine must build its own baseline. There is no CI-baseline import or remote reuse. A random identity kept outside the repository is hashed into local compatibility checks, so copying `.git` alone cannot transfer another machine's passing baseline. It lives under `LOCALAPPDATA/tia-test-performance` on Windows or `XDG_STATE_HOME/tia-test-performance` (otherwise `~/.local/state/tia-test-performance`) on Unix. Use a distinct local state directory for each machine/container if home directories are shared. Never copy the identity together with caches.
@@ -69,9 +73,15 @@ Copy `examples/tia-performance.json` to the consumer root as `tia-performance.js
 | default_branch | main | Pest fallback branch; use develop where appropriate |
 | extra_inputs | [] | Explicit project-relative local files whose hashes affect cache compatibility; missing files fail clearly |
 | full_only_env | [] | Flags requiring explicit full mode; checked in the process environment and standard local env files |
+| require_pcov | false | Fail early on default fast when PCOV is missing; explicit --driver=auto retains full fallback |
+| normalize_ai_agent | false | Remove inherited AI_AGENT caller label from the test runner and its children (including Vitest); opt in only if it is not a test input |
 | watch | {} | Additional conservative glob-to-test-directory mappings, e.g. src/**/*.php to tests |
 
 For `full_only_env`, fast and baseline reject any configured flag that is nonempty in the process environment or any of `.env`, `.env.testing`, `.env.local` and `.env.testing.local`. Checks run after opted-in worktree inheritance and before fingerprints, caches or child tests, including `--explain` and fast without PCOV. Only explicit full mode bypasses this guard. Values such as `0`, `false` and interpolation expressions are conservatively nonempty; a later blank assignment does not override an earlier nonempty one for this check. The guard parses assignments without expanding or exporting their values or bootstrapping Laravel. Empty flag lists add no environment-file reads. Flags supplied through other sources, such as custom dotenv paths, PHPUnit configuration or test bootstrap code, require explicit full mode; the guard does not inspect those sources.
+
+The opt-in `normalize_ai_agent` setting is for projects that have verified `AI_AGENT` is only development-tool metadata, not a functional test input. It removes that one inherited variable from the test runner and child environment; it does not ignore or remove other AI variables, edit dotenv files, or change the parent shell or the agent's normal tooling. It cannot be combined with `AI_AGENT` in `full_only_env`. By default all environment fingerprint rules remain conservative.
+
+Real full runs also prepare opted-in missing worktree environment files, never overwrite existing files, and do not apply the replay-only flag guard. Explain-full is read-only.
 
 The default watch list covers Laravel routes, config, bootstrap, migrations, seeders, factories and test infrastructure. Add project-specific shared code and unusual inputs. Do not rely on replay for mutable external services.
 
@@ -84,7 +94,7 @@ Use the graph-mode flag to disable side-effecting plugins (font downloads, TLS s
 const buildingTiaGraph = process.env.TIA_PERFORMANCE_GRAPH === '1';
 // Example: !buildingTiaGraph && wayfinder({ formVariants: true })
 ```
-See `examples/vite.config.ts` for an illustrative config. The adapter disables asset writes, manifests and dev server startup; third-party plugin side effects require explicit guards. Wayfinder only generates when all its generated directories are absent. Partial inputs or untrustworthy frontend graphs cause real full regression instead of publishing a TIA snapshot.
+See `examples/vite.config.ts` for an illustrative config. The adapter disables asset writes, manifests and dev server startup; third-party plugin side effects require explicit guards. Wayfinder generates only when all three generated directories are absent, for Vue dependency resolution or any actual run with Vitest enabled (including full mode). Partial inputs are never overwritten: repair with `php artisan wayfinder:generate --with-form --no-interaction`. An untrustworthy frontend graph falls back to real full regression without publishing a PHP snapshot; when Vitest is enabled, incomplete required Wayfinder inputs fail the command clearly before testing instead of running against missing inputs.
 
 ## Optional Vitest
 
@@ -110,8 +120,9 @@ Use explicit, dedicated test database credentials in phpunit.xml and Laravel par
 
 ## Reliability and limits
 
-- Snapshots live under the Git common directory, scoped to PCOV and hashed machine/local inputs. Reuse only reachable, structurally compatible completed graphs. Failed tests remain eligible for rerun; interrupted runs do not publish.
+- Snapshots live under the Git common directory, scoped to PCOV and hashed machine/local inputs. Reuse only reachable, structurally compatible completed graphs. Candidates are ranked by the number of tracked paths differing from their commit to the current checkout; the current branch wins ties. This avoids choosing a much older target-branch snapshot after merging a tested feature. It is a ranking heuristic only: Pest still compares the actual baseline tree and file contents before replaying anything. Failed tests remain eligible for rerun; interrupted runs do not publish.
 - Full regression remains required for releases, shared infrastructure, security and other high-risk changes. Report affected and replayed separately. TIA is not guaranteed to be faster for every change.
+- Package implementation changes are fingerprinted, so an upgrade may require one new local baseline. Never manually copy or alter older snapshots to bypass compatibility checks.
 - Pest internal APIs are deliberately pinned; upgrades require regression tests. Other frontend frameworks, untested platform versions, custom loaders and unusual dynamic inputs are not guaranteed. Use explicit watch/input settings or full mode.
 - No application credentials, database files, dependency graphs or private environment files belong in Git.
 

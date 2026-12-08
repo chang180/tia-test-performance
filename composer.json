@@ -28,6 +28,7 @@
             "Composer\\Config::disableProcessTimeout",
             "@php vendor/bin/pest --no-tia"
         ],
+        "test:runtime": "@php bin/tia-performance runtime",
         "test:fast": [
             "Composer\\Config::disableProcessTimeout",
             "@php bin/tia-performance fast"

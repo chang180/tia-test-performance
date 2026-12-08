@@ -9,6 +9,7 @@ use TiaPerformance\TiaFrontend;
 use TiaPerformance\TiaInputs;
 use TiaPerformance\TiaVitest;
 use TiaPerformance\Settings;
+use TiaPerformance\TestRuntime;
 
 $root = getcwd();
 if ($root === false || ! is_file($root.'/vendor/autoload.php') || ! is_file($root.'/vendor/bin/pest')) {
@@ -16,6 +17,30 @@ if ($root === false || ! is_file($root.'/vendor/autoload.php') || ! is_file($roo
     exit(2);
 }
 require $root.'/vendor/autoload.php';
+
+$mode = $argv[1] ?? 'full';
+$usage = "Usage: tia-performance runtime | full|fast|baseline [--driver=auto|pcov] [--processes=N] [--explain]\n";
+if (in_array($mode, ['--help', '-h', 'help'], true)) {
+    fwrite(STDOUT, $usage);
+    exit(0);
+}
+if ($mode === 'runtime') {
+    if (count($argv) !== 2) {
+        fwrite(STDERR, "Usage: tia-performance runtime (no extra arguments).\n");
+        exit(2);
+    }
+    fwrite(STDOUT, TestRuntime::describe());
+    if (! extension_loaded('pcov')) {
+        fwrite(STDERR, "Install PCOV in the PHP runtime used by Composer before using TIA.\n");
+        exit(2);
+    }
+    exit(0);
+}
+if (! in_array($mode, ['full', 'fast', 'baseline'], true)) {
+    fwrite(STDERR, $usage);
+    exit(2);
+}
+
 try {
     $settings = Settings::load($root);
 } catch (Throwable $exception) {
@@ -23,30 +48,20 @@ try {
     exit(2);
 }
 
-$mode = $argv[1] ?? 'full';
-$driver = 'auto';
+$driver = $mode === 'fast' && $settings->requirePcov ? 'pcov' : 'auto';
 $processes = $settings->processes;
 $explain = false;
 
-if (in_array($mode, ['--help', '-h', 'help'], true)) {
-    fwrite(STDOUT, "Usage: tia-performance full|fast|baseline [--driver=auto|pcov] [--processes=N] [--explain]\n");
-    exit(0);
-}
-
-if (! in_array($mode, ['full', 'fast', 'baseline'], true)) {
-    fwrite(STDERR, "Usage: tia-performance full|fast|baseline [--driver=auto|pcov] [--processes=N] [--explain]\n");
-    exit(2);
-}
-
 foreach (array_slice($argv, 2) as $argument) {
-    if (preg_match('/^--driver=(auto|pcov)$/', $argument, $matches)) {
+    if (preg_match('/\A--driver=(auto|pcov)\z/', $argument, $matches)) {
         $driver = $matches[1];
-    } elseif (preg_match('/^--processes=([1-9][0-9]*)$/', $argument, $matches)) {
+    } elseif (preg_match('/\A--processes=([1-9][0-9]*)\z/', $argument, $matches)
+        && filter_var($matches[1], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false) {
         $processes = (int) $matches[1];
     } elseif ($argument === '--explain') {
         $explain = true;
     } else {
-        fwrite(STDERR, "Unsupported test runner argument: {$argument}\n");
+        fwrite(STDERR, "Unsupported test runner argument. Expected --driver=auto|pcov, --processes=N or --explain.\n");
         exit(2);
     }
 }
@@ -61,7 +76,7 @@ if ($mode === 'full') {
 } elseif ($driver === 'auto') {
     $driver = extension_loaded('pcov') ? 'pcov' : 'none';
 } elseif (! extension_loaded($driver)) {
-    fwrite(STDERR, "Requested coverage driver is not installed: {$driver}\n");
+    fwrite(STDERR, TestRuntime::describe()."Requested coverage driver is not installed: {$driver}. Install PCOV or explicitly use full (fast --driver=auto permits fallback).\n");
     exit(2);
 }
 
@@ -105,13 +120,23 @@ try {
         }
     }
 
-    if ($mode !== 'full') {
+    if ($mode !== 'full' || ! $explain) {
         $local = new TiaInputs($root, $driver, $settings);
         $copied = $local->prepareWorktree();
         if ($copied !== []) {
             fwrite(STDOUT, 'Prepared missing worktree inputs: '.implode(', ', $copied).".\n");
         }
-        $local->assertReplaySafe();
+        if ($mode !== 'full') {
+            $local->assertReplaySafe();
+        }
+    }
+
+    TestRuntime::normalizeCaller($settings);
+
+    // All real Vitest runs need the generated inputs, even when PHP TIA is
+    // disabled or the consumer opts out of the Vue/Inertia dependency bridge.
+    if (! $explain && $settings->vitest && $settings->usesWayfinder($root)) {
+        TiaFrontend::prepareGeneratedInputs($root);
     }
 
     if ($driver === 'none' && $mode === 'fast') {
