@@ -7,8 +7,10 @@ namespace TiaPerformance;
 use LogicException;
 use Pest\Plugins\Tia\ChangedFiles;
 use Pest\Plugins\Tia\CiBranch;
+use Pest\Plugins\Tia\ContentHash;
 use Pest\Plugins\Tia\Fingerprint;
 use Pest\Plugins\Tia\Graph;
+use Pest\Plugins\Tia\WatchPatterns;
 use Pest\Support\Git;
 use RuntimeException;
 use Throwable;
@@ -39,13 +41,14 @@ final class TiaCache
         private string $root,
         private string $storage,
         private readonly array $fingerprint,
+        private readonly ?Settings $settings = null,
     ) {
         $this->root = realpath($root) ?: $root;
         $this->storage = rtrim($storage, '/\\');
         $this->git = new Git($this->root, 30.0);
     }
 
-    /** @return array{directory: string, baseline: ?string, fallback: ?string, reason: string, sha: ?string} */
+    /** @return array{directory: string, baseline: ?string, fallback: ?string, reason: string, sha: ?string, delta: ?int, global_watch: list<string>} */
     public function prepare(bool $fresh = false): array
     {
         if ($this->directory !== null) {
@@ -69,24 +72,16 @@ final class TiaCache
             $this->directory = $this->storage.'/runs/'.$checkout.'-'.getmypid().'-'.bin2hex(random_bytes(6));
             $this->ensureDirectory($this->directory);
             $selection = ['directory' => $this->directory, 'baseline' => null, 'fallback' => null,
-                'reason' => $fresh ? 'explicit baseline rebuild' : 'no compatible, reachable complete snapshot', 'sha' => null];
+                'reason' => $fresh ? 'explicit baseline rebuild' : 'no compatible, reachable complete snapshot', 'sha' => null, 'delta' => null, 'global_watch' => []];
             if ($fresh) {
                 return $selection;
             }
 
             $publicationLock = $this->lock($this->storage.'/publication.lock', LOCK_SH);
             try {
-                foreach ($this->candidates() as $candidate) {
-                    $path = $this->storage.'/snapshots/'.$candidate['graph'];
-                    $bytes = is_file($path) && is_readable($path) ? @file_get_contents($path) : false;
-                    if ($bytes === false || ! hash_equals($candidate['digest'], hash('sha256', $bytes))) {
-                        continue;
-                    }
-                    $graph = json_decode($bytes, true);
-                    if (! $this->validGraph($graph, $candidate['branch'], $candidate['sha'])
-                        || count($graph['baselines']) !== 1) {
-                        continue;
-                    }
+                $candidate = $this->selectCandidate();
+                if ($candidate !== null) {
+                    $graph = $candidate['decoded'];
                     $fallback = '__tia_performance_seed__'.substr(hash('sha256', $this->directory), 0, 16);
                     if ($fallback === $this->branch) {
                         $fallback .= '_';
@@ -103,7 +98,7 @@ final class TiaCache
 
                     return ['directory' => $this->directory, 'baseline' => $candidate['branch'], 'fallback' => $fallback,
                         'reason' => $candidate['branch'] === $this->branch ? 'reuse current branch snapshot' : 'reuse reachable ancestor snapshot',
-                        'sha' => $candidate['sha']];
+                        'sha' => $candidate['sha'], 'delta' => $candidate['distance'], 'global_watch' => $candidate['global_watch']];
                 }
             } finally {
                 $this->unlock($publicationLock);
@@ -120,12 +115,12 @@ final class TiaCache
     /**
      * Describe which baseline would be used without creating a run graph.
      *
-     * @return array{baseline: ?string, fallback: ?string, reason: string, sha: ?string}
+     * @return array{baseline: ?string, fallback: ?string, reason: string, sha: ?string, delta: ?int, global_watch: list<string>}
      */
     public function explain(bool $fresh = false): array
     {
         if ($fresh) {
-            return ['baseline' => null, 'fallback' => null, 'reason' => 'explicit baseline rebuild', 'sha' => null];
+            return ['baseline' => null, 'fallback' => null, 'reason' => 'explicit baseline rebuild', 'sha' => null, 'delta' => null, 'global_watch' => []];
         }
 
         $sha = $this->git->output(['rev-parse', 'HEAD']);
@@ -138,28 +133,18 @@ final class TiaCache
         $this->branch = $branch;
         try {
             $selection = ['baseline' => null, 'fallback' => null,
-                'reason' => 'no compatible, reachable complete snapshot', 'sha' => null];
+                'reason' => 'no compatible, reachable complete snapshot', 'sha' => null, 'delta' => null, 'global_watch' => []];
             if (! is_dir($this->storage.'/snapshots')) {
                 return $selection;
             }
 
             $publicationLock = $this->lock($this->storage.'/publication.lock', LOCK_SH);
             try {
-                foreach ($this->candidates() as $candidate) {
-                    $path = $this->storage.'/snapshots/'.$candidate['graph'];
-                    $bytes = is_file($path) && is_readable($path) ? @file_get_contents($path) : false;
-                    if ($bytes === false || ! hash_equals($candidate['digest'], hash('sha256', $bytes))) {
-                        continue;
-                    }
-                    $graph = json_decode($bytes, true);
-                    if (! $this->validGraph($graph, $candidate['branch'], $candidate['sha'])
-                        || count($graph['baselines']) !== 1) {
-                        continue;
-                    }
-
+                $candidate = $this->selectCandidate();
+                if ($candidate !== null) {
                     return ['baseline' => $candidate['branch'], 'fallback' => null,
                         'reason' => $candidate['branch'] === $branch ? 'reuse current branch snapshot' : 'reuse reachable ancestor snapshot',
-                        'sha' => $candidate['sha']];
+                        'sha' => $candidate['sha'], 'delta' => $candidate['distance'], 'global_watch' => $candidate['global_watch']];
                 }
             } finally {
                 $this->unlock($publicationLock);
@@ -239,10 +224,25 @@ final class TiaCache
         $this->close();
     }
 
-    /** @return list<array{branch: string, sha: string, graph: string, digest: string, distance: int, mtime: int}> */
-    private function candidates(): array
+    /**
+     * Rank by configured full-suite watch hits, then estimated file delta from
+     * the tested tree (not merely its pre-test HEAD). Pest still independently
+     * validates every affected test, so this heuristic cannot waive a test.
+     *
+     * @return array{branch: string, sha: string, distance: int, global_watch: list<string>, decoded: array<string, mixed>}|null
+     */
+    private function selectCandidate(): ?array
     {
-        $candidates = [];
+        $best = null;
+        $bestScore = null;
+        $hashes = [];
+        $untracked = $this->git->raw(['ls-files', '--others', '--exclude-standard', '-z']);
+        if ($untracked === null) {
+            throw new RuntimeException('Cannot inspect untracked paths for TIA snapshot selection.');
+        }
+        $watch = new WatchPatterns;
+        $watch->add(array_filter(PestIntegration::watchPatterns($this->settings ?? Settings::load($this->root)),
+            fn (string $directory): bool => rtrim($directory, '/') === 'tests'));
         foreach (glob($this->storage.'/snapshots/*.json') ?: [] as $path) {
             $candidate = $this->readJson($path);
             if (($candidate['version'] ?? null) !== 1
@@ -259,18 +259,50 @@ final class TiaCache
             if ($diff === null) {
                 continue;
             }
-            $candidates[] = ['branch' => $candidate['branch'], 'sha' => $candidate['sha'],
-                'graph' => $candidate['graph'], 'digest' => $candidate['digest'],
-                'distance' => substr_count($diff, "\0"), 'mtime' => (int) filemtime($path)];
+            $graphPath = $this->storage.'/snapshots/'.$candidate['graph'];
+            $bytes = is_file($graphPath) && is_readable($graphPath) ? @file_get_contents($graphPath) : false;
+            if ($bytes === false || ! hash_equals($candidate['digest'], hash('sha256', $bytes))) {
+                continue;
+            }
+            $graph = json_decode($bytes, true);
+            if (! $this->validGraph($graph, $candidate['branch'], $candidate['sha']) || count($graph['baselines']) !== 1) {
+                continue;
+            }
+            $tree = $graph['baselines'][$candidate['branch']]['tree'];
+            $files = array_fill_keys(array_filter(explode("\0", $diff.$untracked), fn (string $file): bool => $file !== ''), true);
+            foreach ($tree as $file => $hash) {
+                // A tested dirty file can now be committed, remain dirty, or
+                // have been reverted. Compare using Pest's content hash.
+                if (! is_string($file) || ! is_string($hash)) {
+                    continue;
+                }
+                if (! array_key_exists($file, $hashes)) {
+                    $absolute = $this->root.'/'.$file;
+                    $hashes[$file] = is_file($absolute) ? ContentHash::of($absolute) : false;
+                }
+                if ($hashes[$file] !== false && $hashes[$file] === $hash) {
+                    unset($files[$file]);
+                } else {
+                    $files[$file] = true;
+                }
+            }
+            $global = [];
+            foreach (array_keys($files) as $file) {
+                if ($watch->matchedDirectories($this->root, [$file]) !== []) {
+                    $global[] = $file;
+                }
+            }
+            sort($global, SORT_STRING);
+            $distance = count($files);
+            $score = [$global !== [], $distance, $candidate['branch'] !== $this->branch, -((int) filemtime($path)), $candidate['branch']];
+            if ($bestScore === null || $score < $bestScore) {
+                $bestScore = $score;
+                $best = ['branch' => $candidate['branch'], 'sha' => $candidate['sha'], 'distance' => $distance,
+                    'global_watch' => $global, 'decoded' => $graph];
+            }
         }
-        // After merging a tested feature, its reachable commit can be much closer
-        // than the old snapshot on the target branch. Prefer the smaller diff;
-        // keep branch affinity as a tie-breaker for equally close candidates.
-        usort($candidates, fn (array $a, array $b): int => ($a['distance'] <=> $b['distance'])
-            ?: (($b['branch'] === $this->branch) <=> ($a['branch'] === $this->branch))
-            ?: ($b['mtime'] <=> $a['mtime']) ?: strcmp($a['branch'], $b['branch']));
 
-        return $candidates;
+        return $best;
     }
 
     private function validGraph(mixed $graph, string $branch, string $sha): bool
