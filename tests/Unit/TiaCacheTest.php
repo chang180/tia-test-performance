@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Filesystem\Filesystem;
+use Pest\Plugins\Tia\ChangedFiles;
 use Pest\Plugins\Tia\Fingerprint;
 use Symfony\Component\Process\Process;
 use TiaPerformance\TiaCache;
@@ -89,6 +90,56 @@ test('a merged feature snapshot wins over an older target branch snapshot', func
             ->and($plan['sha'])->toBe($feature)
             ->and($repository->readGraph($plan)['baselines'][$plan['fallback']]['sha'])->toBe($feature);
         expect(count(glob($repository->directory.'/cache/pcov/local-inputs/snapshots/*.json')))->toBe(2);
+    });
+});
+
+test('a committed previously tested dirty tree is preferred to a closer HEAD with a global watch delta', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $repository->write('config/shared.php', '<?php return 1;');
+        $repository->commit('Initial config');
+        $repository->git('checkout', '-qb', 'feature');
+        $repository->write('config/shared.php', '<?php return 2;');
+        $repository->write('app/Other.php', '<?php return 3;');
+        $graph = $repository->graph();
+        $graph['baselines']['feature']['tree'] = (new ChangedFiles($repository->root))->snapshotTree(['config/shared.php', 'app/Other.php']);
+        $repository->publish(graph: $graph);
+        $repository->commit('Commit tested changes');
+        $repository->git('checkout', 'develop');
+        $repository->git('merge', '--no-ff', '--no-edit', 'feature');
+        // A later snapshot on the target branch tested a temporary config change.
+        $repository->write('config/shared.php', '<?php return 4;');
+        $graph = $repository->graph();
+        $graph['baselines']['develop']['tree'] = (new ChangedFiles($repository->root))->snapshotTree(['config/shared.php']);
+        $repository->publish(graph: $graph);
+        $repository->write('config/shared.php', '<?php return 2;');
+
+        $cache = $repository->cache();
+        $explanation = $cache->explain();
+        $plan = $cache->prepare();
+        expect($explanation['baseline'])->toBe('feature')
+            ->and($explanation['delta'])->toBe(0)
+            ->and($explanation['global_watch'])->toBe([])
+            ->and($plan['baseline'])->toBe('feature')
+            ->and($plan['delta'])->toBe(0);
+    });
+});
+
+test('configured global watch risk is reported for tracked and new untracked paths', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $repository->write('tia-performance.json', json_encode(['watch' => ['lang/**/*.json' => 'tests']], JSON_THROW_ON_ERROR));
+        $repository->write('lang/en.json', '{"hello":"Hello"}');
+        $repository->commit('Set custom watch');
+        $repository->publish();
+        $repository->write('lang/en.json', '{"hello":"Hi"}');
+        $repository->write('database/migrations/new.php', '<?php return 1;');
+        $repository->write('app/Example.php', '<?php return 5;');
+
+        $cache = $repository->cache();
+        $explanation = $cache->explain();
+        $plan = $cache->prepare();
+        expect($explanation['delta'])->toBe(3)
+            ->and($explanation['global_watch'])->toBe(['database/migrations/new.php', 'lang/en.json'])
+            ->and($plan['global_watch'])->toBe($explanation['global_watch']);
     });
 });
 

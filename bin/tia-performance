@@ -102,6 +102,23 @@ function inputsChangedSinceLatestGraph(string $tiaRoot, array $inputs): array
     return array_values(array_filter($names, fn (string $name): bool => ($inputs[$name] ?? null) !== ($latest['inputs'][$name] ?? null)));
 }
 
+/** Print selection diagnostics without claiming the actual affected test count. */
+function reportImpactPlan(array $plan): void
+{
+    if ($plan['delta'] === null) {
+        return;
+    }
+    fwrite(STDOUT, 'TIA estimated snapshot delta: '.$plan['delta']." tracked, untracked or previously tested paths (estimate).\n");
+    if ($plan['global_watch'] !== []) {
+        fwrite(STDOUT, "TIA configured full-suite watch candidates (Pest may filter further):\n");
+        foreach ($plan['global_watch'] as $path) {
+            fwrite(STDOUT, '  '.json_encode($path, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE)."\n");
+        }
+    } else {
+        fwrite(STDOUT, "TIA: no configured full-suite watch hits in estimated delta; other Pest rules may still require broad execution.\n");
+    }
+}
+
 $cache = null;
 $databaseLock = null;
 $frontend = null;
@@ -151,7 +168,7 @@ try {
         $storage = $tiaRoot.'/'.substr($before, 0, 16);
 
         if ($explain) {
-            $cache = new TiaCache($root, $storage, Fingerprint::compute($root));
+            $cache = new TiaCache($root, $storage, Fingerprint::compute($root), $settings);
             $plan = $cache->explain($mode === 'baseline');
             fwrite(STDOUT, 'TIA: '.$plan['reason']."\n");
             if ($plan['baseline'] !== null) {
@@ -162,13 +179,14 @@ try {
                     fwrite(STDOUT, 'Local inputs differ from the last baseline: '.implode(', ', $changedInputs).".\n");
                 }
             }
+            reportImpactPlan($plan);
             fwrite(STDOUT, 'TIA snapshot pool: '.$storage."\n");
             $explainedMode = $plan['baseline'] === null ? 'baseline' : 'fast';
             fwrite(STDOUT, "Test mode: {$explainedMode}; coverage: {$driver}; workers: {$processes}\n");
             fwrite(STDOUT, "Explanation only; no tests were executed.\n");
             $exit = 0;
         } else {
-            $cache = new TiaCache($root, $storage, Fingerprint::compute($root));
+            $cache = new TiaCache($root, $storage, Fingerprint::compute($root), $settings);
             $plan = $cache->prepare($mode === 'baseline');
             $mode = $plan['baseline'] === null ? 'baseline' : 'fast';
             putenv('PEST_TIA_DIRECTORY='.$plan['directory']);
@@ -183,6 +201,7 @@ try {
                 }
             }
 
+            reportImpactPlan($plan);
             try {
                 if ($settings->usesVue($root)) {
                     $frontendStarted = microtime(true);
