@@ -10,5 +10,6 @@
     "full_only_env": [],
     "require_pcov": false,
     "normalize_ai_agent": false,
-    "watch": {}
+    "watch": {},
+    "keyed_json": []
 }

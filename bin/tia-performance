@@ -117,6 +117,12 @@ function reportImpactPlan(array $plan): void
     } else {
         fwrite(STDOUT, "TIA: no configured full-suite watch hits in estimated delta; other Pest rules may still require broad execution.\n");
     }
+    if (($plan['keyed_json'] ?? []) !== []) {
+        fwrite(STDOUT, "TIA keyed JSON with only added keys (only tests naming a new key or the file keep its dependency):\n");
+        foreach ($plan['keyed_json'] as $path) {
+            fwrite(STDOUT, '  '.json_encode($path, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE)."\n");
+        }
+    }
 }
 
 $cache = null;
