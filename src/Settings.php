@@ -22,6 +22,7 @@ final readonly class Settings
         public array $watch = [],
         public bool $requirePcov = false,
         public bool $normalizeAiAgent = false,
+        public array $keyedJson = [],
     ) {
         if (! in_array($frontend, ['auto', 'vite-vue', 'none'], true) || $processes < 1 || $defaultBranch === '') {
             throw new InvalidArgumentException('Invalid frontend, process count or default branch.');
@@ -39,6 +40,11 @@ final readonly class Settings
         if ($normalizeAiAgent && in_array('AI_AGENT', $fullOnlyEnv, true)) {
             throw new InvalidArgumentException('normalize_ai_agent cannot be combined with AI_AGENT in full_only_env.');
         }
+        foreach ($keyedJson as $glob) {
+            if (! is_string($glob) || ! str_ends_with($glob, '.json') || str_starts_with($glob, '/') || str_contains($glob, '\\') || preg_match('#(?:^|/)\.\.?(?:/|$)#', $glob)) {
+                throw new InvalidArgumentException('keyed_json must contain project-relative JSON globs.');
+            }
+        }
         foreach ($watch as $glob => $directory) {
             if (! is_string($glob) || ! is_string($directory)) {
                 throw new InvalidArgumentException('watch must map globs to test directories.');
@@ -53,7 +59,7 @@ final readonly class Settings
             return new self;
         }
         $data = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
-        if (! is_array($data) || array_diff(array_keys($data), ['frontend', 'vitest', 'wayfinder', 'inherit_env', 'serialize_runs', 'processes', 'default_branch', 'extra_inputs', 'full_only_env', 'watch', 'require_pcov', 'normalize_ai_agent']) !== []) {
+        if (! is_array($data) || array_diff(array_keys($data), ['frontend', 'vitest', 'wayfinder', 'inherit_env', 'serialize_runs', 'processes', 'default_branch', 'extra_inputs', 'full_only_env', 'watch', 'require_pcov', 'normalize_ai_agent', 'keyed_json']) !== []) {
             throw new RuntimeException('Invalid tia-performance.json; see the example configuration.');
         }
 
@@ -76,6 +82,7 @@ final readonly class Settings
             watch: $data['watch'] ?? [],
             requirePcov: $data['require_pcov'] ?? false,
             normalizeAiAgent: $data['normalize_ai_agent'] ?? false,
+            keyedJson: $data['keyed_json'] ?? [],
         );
     }
 

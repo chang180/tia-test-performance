@@ -330,6 +330,52 @@ test('uncommitted source changes during a run prevent publishing its results', f
     });
 });
 
+test('added keyed JSON keys keep only tests naming a new key or the file and restore edges on publish', function () {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) {
+        $repository->writeKeyedJsonFixture();
+        $repository->git('checkout', '-qb', 'feature');
+        $repository->write('lang/en.json', json_encode(['hello' => 'Hello', 'farewell' => 'Bye'], JSON_THROW_ON_ERROR));
+        $repository->commit('Add a translation key');
+
+        $cache = $repository->cache();
+        $explanation = $cache->explain();
+        $plan = $cache->prepare();
+        $seed = $repository->readGraph($plan);
+
+        expect($explanation['global_watch'])->toBe([])
+            ->and($explanation['keyed_json'])->toBe(['lang/en.json'])
+            ->and($plan['keyed_json'])->toBe(['lang/en.json'])
+            ->and($seed['edges'])->toBe([
+                'tests/Feature/ExampleTest.php' => [0],
+                'tests/Feature/NamedKeyTest.php' => [1],
+                'tests/Feature/DictionaryTest.php' => [1],
+            ]);
+
+        $seed['baselines'] = ['feature' => $repository->completedBaseline()];
+        file_put_contents($plan['directory'].'/graph.json', json_encode($seed, JSON_THROW_ON_ERROR));
+        expect($cache->publish())->toBeTrue()
+            ->and($repository->publishedGraph('feature')['edges']['tests/Feature/ExampleTest.php'])->toBe([0, 1]);
+    });
+});
+
+test('changed or removed keyed JSON values keep every recorded dependency', function (array $changed) {
+    withTiaCacheRepository(function (TiaCacheRepository $repository) use ($changed) {
+        $repository->writeKeyedJsonFixture();
+        $repository->write('lang/en.json', json_encode($changed, JSON_THROW_ON_ERROR));
+
+        $cache = $repository->cache();
+        $explanation = $cache->explain();
+        $plan = $cache->prepare();
+
+        expect($explanation['global_watch'])->toBe(['lang/en.json'])
+            ->and($plan['keyed_json'])->toBe([])
+            ->and($repository->readGraph($plan)['edges']['tests/Feature/ExampleTest.php'])->toBe([0, 1]);
+    });
+})->with([
+    'changed value' => [['hello' => 'Hi', 'farewell' => 'Bye']],
+    'removed key' => [['farewell' => 'Bye']],
+]);
+
 function withTiaCacheRepository(Closure $callback): void
 {
     $repository = new TiaCacheRepository;
@@ -454,6 +500,40 @@ final class TiaCacheRepository
     public function readGraph(array $plan): array
     {
         return json_decode(file_get_contents($plan['directory'].'/graph.json'), true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    public function writeKeyedJsonFixture(): void
+    {
+        $this->write('tia-performance.json', json_encode([
+            'keyed_json' => ['lang/*.json'],
+            'watch' => ['lang/**/*.json' => 'tests'],
+        ], JSON_THROW_ON_ERROR));
+        $this->write('lang/en.json', json_encode(['hello' => 'Hello'], JSON_THROW_ON_ERROR));
+        $this->write('tests/Feature/NamedKeyTest.php', "<?php expect(__('farewell'))->toBe('Bye');");
+        $this->write('tests/Feature/DictionaryTest.php', '<?php // reads lang/en.json');
+        $this->commit('Keyed JSON fixture');
+        $graph = $this->graph();
+        $graph['files'] = ['app/Example.php', 'lang/en.json'];
+        $graph['edges'] = [
+            'tests/Feature/ExampleTest.php' => [0, 1],
+            'tests/Feature/NamedKeyTest.php' => [1],
+            'tests/Feature/DictionaryTest.php' => [1],
+        ];
+        $this->publish(graph: $graph);
+    }
+
+    /** @return array<string, mixed> */
+    public function completedBaseline(): array
+    {
+        return $this->graph()['baselines'][$this->git('branch', '--show-current')];
+    }
+
+    /** @return array<string, mixed> */
+    public function publishedGraph(string $branch): array
+    {
+        $metadata = json_decode(file_get_contents($this->storage.'/snapshots/'.substr(hash('sha256', $branch), 0, 32).'.json'), true, flags: JSON_THROW_ON_ERROR);
+
+        return json_decode(file_get_contents($this->storage.'/snapshots/'.$metadata['graph']), true, flags: JSON_THROW_ON_ERROR);
     }
 
     public function cleanup(): void

@@ -26,3 +26,7 @@ test('normalizing AI_AGENT cannot conflict with a full-only flag', function () {
     expect(fn () => new Settings(normalizeAiAgent: true, fullOnlyEnv: ['AI_AGENT']))
         ->toThrow(InvalidArgumentException::class, 'normalize_ai_agent');
 });
+
+test('keyed JSON globs must stay inside the project and name JSON files', function (string $glob) {
+    expect(fn () => new Settings(keyedJson: [$glob]))->toThrow(InvalidArgumentException::class, 'keyed_json');
+})->with(['../lang/en.json', '/lang/en.json', 'lang/*.php', 'lang\\en.json']);
